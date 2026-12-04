@@ -129,6 +129,7 @@ public partial class App : Application
         (appLogger, fileLogger, appShutdown) = (logger, fileLogs, shutdown);
         logLevels.Minimum = (LogLevel)settings.Current.LogLevel;
         LogUnhandledExceptions(logger, fileLogs);
+        Avalonia.Logging.Logger.Sink = new AvaloniaLogSink(services.GetRequiredService<ILoggerFactory>().CreateLogger("Avalonia"));
         if (logger.IsEnabled(LogLevel.Information))
         {
             LogStarting(logger, AppVersion, OsVersion, capabilities.LimitationNotice is null, settings.Directory, options.IsAutostart);
@@ -332,7 +333,13 @@ public partial class App : Application
     private void StartWatchdog(ILogger logger, FileLoggerProvider fileLogs, IGlobalHotkeys hotkeys)
     {
         var watchdog = new UiWatchdog(ping => Avalonia.Threading.Dispatcher.UIThread.Post(ping), missesBeforeFailure: 3);
+        // A full core for 3 minutes is never MicControl's normal work (it's idle almost all the time). It's a loop that
+        // won't stop by itself, e.g. rendering after a graphics driver reset, which hides the overlay and leaves the
+        // tray unusable while the UI thread still answers the pings above (2026-12-04 on the developer's PC).
+        var cpuWatchdog = new CpuWatchdog(busyCores: 1, busyChecksBeforeRunaway: 9);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         var interval = TimeSpan.FromSeconds(20);
+        cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed);
         watchdogTimer = new Timer(_ =>
         {
             switch (watchdog.Check())
@@ -341,15 +348,43 @@ public partial class App : Application
                     LogUiLate(logger, watchdog.Misses * (int)interval.TotalSeconds);
                     break;
                 case UiWatchdogState.Failed:
-                    watchdogTimer?.Dispose();
                     LogUiStopped(logger, watchdog.Misses * (int)interval.TotalSeconds, options?.Relaunch is not null);
-                    (hotkeys as IDisposable)?.Dispose();
-                    fileLogs.Dispose();
-                    options?.Relaunch?.Invoke();
-                    Environment.Exit(3);
+                    EndAndRelaunch();
+                    return;
+            }
+
+            switch (cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed))
+            {
+                case CpuWatchdogState.Busy:
+                    LogCpuBusy(logger, cpuWatchdog.Cores * 100, cpuWatchdog.BusyChecks * (int)interval.TotalSeconds, ThreadCount());
+                    break;
+                case CpuWatchdogState.Runaway:
+                    LogCpuRunaway(logger, cpuWatchdog.Cores * 100, cpuWatchdog.BusyChecks * (int)interval.TotalSeconds, options?.Relaunch is not null);
+                    EndAndRelaunch();
                     break;
             }
         }, null, interval, interval);
+
+        void EndAndRelaunch()
+        {
+            watchdogTimer?.Dispose();
+            (hotkeys as IDisposable)?.Dispose();
+            fileLogs.Dispose();
+            options?.Relaunch?.Invoke();
+            Environment.Exit(3);
+        }
+    }
+
+    private static TimeSpan ProcessCpuTime()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.TotalProcessorTime;
+    }
+
+    private static int ThreadCount()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.Threads.Count;
     }
 
     private void Exit(IClassicDesktopStyleApplicationLifetime desktop, MainWindow window, ILogger logger, string reason)
@@ -416,6 +451,12 @@ public partial class App : Application
 
     [LoggerMessage(Level = LogLevel.Critical, Message = "UI thread stopped processing work for about {Seconds} s: releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
     private static partial void LogUiStopped(ILogger logger, int seconds, bool restarting);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "High CPU use: {Percent:F0}% of one core for about {Seconds} s ({Threads} threads)")]
+    private static partial void LogCpuBusy(ILogger logger, double percent, int seconds, int threads);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "CPU use stayed at {Percent:F0}% of one core for about {Seconds} s: something is stuck in a loop; releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
+    private static partial void LogCpuRunaway(ILogger logger, double percent, int seconds, bool restarting);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "UI loop ended (exit code {ExitCode}, reason: {Reason})")]
     private static partial void LogMainLoopEnded(ILogger logger, int exitCode, string reason);
