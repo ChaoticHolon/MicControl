@@ -51,6 +51,7 @@ public partial class App : Application
     private AppShutdown? appShutdown;
     private Action? cleanup;
     private Timer? watchdogTimer;
+    private volatile OverlayWindow? currentOverlay;
 
     /// <summary>Used by the XAML previewer and headless tests; nothing is composed.</summary>
     public App()
@@ -210,6 +211,7 @@ public partial class App : Application
             var overlay = ActivatorUtilities.CreateInstance<OverlayWindow>(services);
             overlay.Closed += (_, _) => ReplaceWhenDestroyed("overlay", () => CreateOverlay().SyncVisibility());
             guard.Watch(overlay, "overlay");
+            currentOverlay = overlay;
             return overlay;
         }
 
@@ -333,12 +335,26 @@ public partial class App : Application
     private void StartWatchdog(ILogger logger, FileLoggerProvider fileLogs, IGlobalHotkeys hotkeys)
     {
         var watchdog = new UiWatchdog(ping => Avalonia.Threading.Dispatcher.UIThread.Post(ping), missesBeforeFailure: 3);
-        // A full core for 3 minutes is never MicControl's normal work (it's idle almost all the time). It's a loop that
-        // won't stop by itself, e.g. rendering after a graphics driver reset, which hides the overlay and leaves the
-        // tray unusable while the UI thread still answers the pings above (2026-12-04 on the developer's PC).
-        var cpuWatchdog = new CpuWatchdog(busyCores: 1, busyChecksBeforeRunaway: 9);
+        // The overlay must keep drawing: each check asks it for a frame. After an NVIDIA driver reset (2026-12-04/05
+        // on the developer's PC) Avalonia's compositor thread spun one core for hours: the overlay disappeared and the
+        // tray stopped working while the UI thread still answered the pings above. A hidden overlay needs no frames.
+        var frames = new UiWatchdog(ping => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (currentOverlay is { IsVisible: true } overlay)
+            {
+                overlay.RequestAnimationFrame(_ => ping());
+            }
+            else
+            {
+                ping();
+            }
+        }), missesBeforeFailure: 3);
+        // MicControl is idle almost all the time, so most of a core for a minute is a loop that won't stop by itself.
+        // That stuck loop measured exactly one core (about 4% of the developer's 24 threads), so the bar is below it.
+        var cpuWatchdog = new CpuWatchdog(busyCores: 0.75, busyChecksBeforeRunaway: 3);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var interval = TimeSpan.FromSeconds(20);
+        var framesReported = false;
         cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed);
         watchdogTimer = new Timer(_ =>
         {
@@ -346,14 +362,25 @@ public partial class App : Application
             {
                 case UiWatchdogState.Late:
                     LogUiLate(logger, watchdog.Misses * (int)interval.TotalSeconds);
-                    break;
+                    return; // a busy UI thread also delays frames; judge those once it answers again
                 case UiWatchdogState.Failed:
                     LogUiStopped(logger, watchdog.Misses * (int)interval.TotalSeconds, options?.Relaunch is not null);
                     EndAndRelaunch();
                     return;
             }
 
-            switch (cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed))
+            var frameState = frames.Check();
+            var cpuState = cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed);
+            var noFramesFor = frames.Misses * (int)interval.TotalSeconds;
+            if (frameState != UiWatchdogState.Healthy && cpuState != CpuWatchdogState.Normal)
+            {
+                // Not drawing and burning a core: the stuck compositor. Recover now rather than after a minute.
+                LogDrawingStuck(logger, noFramesFor, cpuWatchdog.Cores * 100, options?.Relaunch is not null);
+                EndAndRelaunch();
+                return;
+            }
+
+            switch (cpuState)
             {
                 case CpuWatchdogState.Busy:
                     LogCpuBusy(logger, cpuWatchdog.Cores * 100, cpuWatchdog.BusyChecks * (int)interval.TotalSeconds, ThreadCount());
@@ -361,10 +388,21 @@ public partial class App : Application
                 case CpuWatchdogState.Runaway:
                     LogCpuRunaway(logger, cpuWatchdog.Cores * 100, cpuWatchdog.BusyChecks * (int)interval.TotalSeconds, options?.Relaunch is not null);
                     EndAndRelaunch();
-                    break;
+                    return;
+            }
+
+            // Frames alone can pause harmlessly (e.g. displays asleep), so without the CPU load they're only logged.
+            if (frameState == UiWatchdogState.Failed && !framesReported)
+            {
+                framesReported = true;
+                LogFramesStopped(logger, noFramesFor);
+            }
+            else if (frameState == UiWatchdogState.Healthy && framesReported)
+            {
+                framesReported = false;
+                LogFramesResumed(logger);
             }
         }, null, interval, interval);
-
         void EndAndRelaunch()
         {
             watchdogTimer?.Dispose();
@@ -451,6 +489,15 @@ public partial class App : Application
 
     [LoggerMessage(Level = LogLevel.Critical, Message = "UI thread stopped processing work for about {Seconds} s: releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
     private static partial void LogUiStopped(ILogger logger, int seconds, bool restarting);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "The overlay hasn't drawn for about {Seconds} s while CPU use is {Percent:F0}% of one core: drawing is stuck; releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
+    private static partial void LogDrawingStuck(ILogger logger, int seconds, double percent, bool restarting);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The overlay hasn't drawn for about {Seconds} s (CPU is quiet, so not restarting)")]
+    private static partial void LogFramesStopped(ILogger logger, int seconds);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The overlay is drawing again")]
+    private static partial void LogFramesResumed(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "High CPU use: {Percent:F0}% of one core for about {Seconds} s ({Threads} threads)")]
     private static partial void LogCpuBusy(ILogger logger, double percent, int seconds, int threads);
