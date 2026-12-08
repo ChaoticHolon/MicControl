@@ -6,7 +6,7 @@ The full technical notes behind each item are in `.claude/skills/roadmap/SKILL.m
 
 ## Order
 
-1. **1.0.1**: a small release that tests the signed in-app updater end to end.
+1. **1.0.1** (released): reliability fixes, and the first end-to-end test of the signed in-app updater.
 2. **1.x features**: device aliases and the other smaller features listed below.
 3. **Audio engine**: MicControl's own audio pipeline.
 4. **Speech enhancement**: noise removal and echo cancellation on top of the engine.
