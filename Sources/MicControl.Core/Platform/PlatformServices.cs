@@ -50,10 +50,17 @@ public interface IAudioEndpointGroup : IDisposable
     bool? Mute { get; set; }
 
     /// <summary>
-    /// Scalar volume 0..1. A set volume is also applied to devices bound later (plugged in again); setting
-    /// <c>null</c> stops that and leaves the volume as it is.
+    /// Scalar volume 0..1 (of the first device). A set volume is kept: applied to every controlled device, to devices
+    /// bound later (plugged in again), and again whenever something else changes it; setting <c>null</c> stops that
+    /// and leaves the volume as it is.
     /// </summary>
     float? Volume { get; set; }
+
+    /// <summary>
+    /// Moves each controlled device's own volume by <paramref name="delta"/> (clamped to 0..1), so devices keep their
+    /// differences. Nothing is kept: devices bound later and later changes by others are left alone.
+    /// </summary>
+    void ChangeVolume(float delta);
 
     /// <summary>Re-reads the device list and re-attaches to the selected device(s).</summary>
     void Rebind();
@@ -63,11 +70,14 @@ public interface IAudioEndpointGroup : IDisposable
 public interface IInputLevelMonitor
 {
     /// <summary>
-    /// Starts listening to a capture device (<c>null</c> or <see cref="AppSettings.AllDevices"/> = the default
-    /// communications microphone). <paramref name="onPeak"/> receives peaks 0..1 on a background thread.
-    /// Dispose the result to stop. Opening the device shows the OS "microphone in use" indicator.
+    /// Starts listening to a capture device (<c>null</c> = the default communications microphone,
+    /// <see cref="AppSettings.AllDevices"/> = every active microphone). <paramref name="onPeak"/> receives each
+    /// microphone's id and peak (0..1) on a background thread.
+    /// Dispose the result to stop. With <paramref name="openDevice"/> the device is recorded from, so the level is
+    /// always measured but the OS shows its "microphone in use" indicator. Without it only the device's own meter is
+    /// read: no indicator, and the level is 0 unless another app is recording (enough for "speaking" in a call).
     /// </summary>
-    IDisposable Start(string? deviceId, Action<float> onPeak);
+    IDisposable Start(string? deviceId, bool openDevice, Action<string, float> onPeak);
 }
 
 public interface IGlobalHotkeys
@@ -99,6 +109,12 @@ public interface IStartupRegistration
     /// Entries for a MicSwitch that is still installed are left alone.
     /// </summary>
     void MigrateLegacyEntries();
+
+    /// <summary>
+    /// Fixes this copy's own autostart entry when an older version registered it in a way that stops working
+    /// (a scheduled task that Windows ends 72 hours after sign-in). Called at every start.
+    /// </summary>
+    void RepairEntries();
 }
 
 /// <summary>An installed copy: its scope, folder and version (from Settings → Apps).</summary>
@@ -170,6 +186,13 @@ public interface IWindowInterop
     void ConfigureOverlay(nint handle, bool clickThrough);
 
     /// <summary>
+    /// Puts the always-on-top overlay back on top whenever another window comes to the foreground: a newer topmost
+    /// window (a browser or game going full screen, another app's "always on top", the taskbar) otherwise covers it
+    /// for good. Dispose the result to stop. Returns <c>null</c> if the OS refused.
+    /// </summary>
+    IDisposable? KeepOnTop(nint handle);
+
+    /// <summary>
     /// Reports close and session-end messages a window receives (close requests, session ending, destruction).
     /// The handler runs on the window's thread; returning <c>true</c> handles the message so the window's own code
     /// never sees it: a close request is refused, and a session-end query is answered "yes, the session may end".
@@ -219,9 +242,28 @@ public enum WindowLifecycleKind
 public sealed record WindowLifecycleMessage(
     WindowLifecycleKind Kind, string Window, string Message, string Details, string Origin, string? ForegroundProcess);
 
+/// <summary>Opens the OS's own settings pages.</summary>
+public interface ISystemSettingsPages
+{
+    /// <summary>
+    /// What to do in the settings <see cref="OpenTrayIcons"/> opens, for this OS version (the OS may not link
+    /// straight to the tray icon list).
+    /// </summary>
+    string TrayIconSteps { get; }
+
+    /// <summary>
+    /// Opens the settings where the user picks which tray icons the taskbar shows. Apps can't promote their own icon
+    /// out of the overflow (Windows has no API for it), so the user does it there. False if it couldn't be opened.
+    /// </summary>
+    bool OpenTrayIcons();
+}
+
 /// <summary>What the current platform can do, so the UI can hide unsupported options.</summary>
 public sealed record PlatformCapabilities
 {
+    /// <summary><see cref="ISystemSettingsPages.OpenTrayIcons"/> works.</summary>
+    public bool CanOpenTrayIconSettings { get; init; }
+
     /// <summary>Hotkeys can be hidden from other applications.</summary>
     public bool CanSuppressHotkeys { get; init; }
 

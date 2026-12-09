@@ -46,6 +46,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly IUpdateService updates;
     private readonly IDialogService dialogs;
     private readonly IInputLevelMonitor levelMonitor;
+    private readonly ISystemSettingsPages systemPages;
     private readonly ILogger<MainViewModel> logger;
     private readonly IAudioEndpointGroup microphone;
     private readonly IAudioEndpointGroup speakers;
@@ -64,6 +65,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IUpdateService updates,
         IDialogService dialogs,
         IInputLevelMonitor levelMonitor,
+        ISystemSettingsPages systemPages,
         PlatformCapabilities capabilities,
         ILogger<MainViewModel> logger)
     {
@@ -75,6 +77,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         this.updates = updates;
         this.dialogs = dialogs;
         this.levelMonitor = levelMonitor;
+        this.systemPages = systemPages;
         this.logger = logger;
         Capabilities = capabilities;
 
@@ -222,6 +225,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ApplyMicrophoneVolume();
             RestartLevelMonitoring();
             Save();
+
+            // Home and setup each have a microphone list; both follow the choice.
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(MicrophoneStatusDetail));
         }
     }
 
@@ -229,11 +236,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public bool IsMicrophoneConnected => microphone.IsConnected;
 
-    public bool IsMutedState => IsMuted == true;
+    /// <summary>Muted, or no microphone connected: anything but live looks muted (red), never live.</summary>
+    public bool IsMutedState => IsMuted != false;
 
     public bool IsLiveState => IsMuted == false;
 
-    public string StatusGlyph => IsMuted == true ? "" : "";
+    public string StatusGlyph => IsMutedState ? "" : "";
 
     public string StateLabel => IsMuted switch
     {
@@ -254,13 +262,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public string ToggleMuteText => IsMuted == true ? "Unmute" : "Mute";
 
-    public Bitmap CurrentIcon => IsMuted == true ? MutedIcon : UnmutedIcon;
+    public Bitmap CurrentIcon => IsMutedState ? MutedIcon : UnmutedIcon;
 
     /// <summary>
     /// The window and tray icon for <see cref="CurrentIcon"/>: the built-in .ico, which has a drawing for each small
     /// size so the tray stays sharp, or the user's own overlay icon.
     /// </summary>
-    public WindowIcon CurrentWindowIcon => IsMuted == true
+    public WindowIcon CurrentWindowIcon => IsMutedState
         ? ReferenceEquals(MutedIcon, DefaultMutedIcon) ? DefaultMutedWindowIcon.Value : new WindowIcon(MutedIcon)
         : ReferenceEquals(UnmutedIcon, DefaultUnmutedIcon) ? DefaultUnmutedWindowIcon.Value : new WindowIcon(UnmutedIcon);
 
@@ -291,6 +299,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(IsPushToMuteMode));
             OnPropertyChanged(nameof(MicrophoneStatusDetail));
             OnPropertyChanged(nameof(MainHotkeyLabel));
+            OnPropertyChanged(nameof(SetupMicTestHint));
             OnPropertyChanged(nameof(MainHotkeyDescription));
             OnPropertyChanged(nameof(MainHotkeySummary));
             OnPropertyChanged(nameof(ModeDescription));
@@ -535,6 +544,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void DismissStatus() => StatusMessage = null;
 
+    /// <summary>Windows won't let an app show its own tray icon outside the overflow, so the user picks it there.</summary>
+    [RelayCommand]
+    private void OpenTrayIconSettings()
+    {
+        var opened = systemPages.OpenTrayIcons();
+        LogTrayIconSettingsOpened(opened);
+        if (!opened)
+        {
+            StatusMessage = "Windows couldn't open its taskbar settings.";
+        }
+    }
+
+    /// <summary>Shown under Tray icons in setup and About: where to go, for this Windows version.</summary>
+    public string TrayIconsDescription => systemPages.TrayIconSteps;
+
+    /// <summary>Setup's closing call to action: why, then the same steps.</summary>
+    public string SetupTrayIconsText => $"Windows hides new tray icons under the ^ arrow, so you can't see at a glance whether you're muted. {systemPages.TrayIconSteps}";
+
     /// <summary>
     /// Whether to show the "still running in the tray" notice when the window hides to the tray:
     /// once per session, unless the user chose "Don't show again".
@@ -558,7 +585,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Save();
     }
 
-    public string TrayNoticeText => "Right-click the tray icon for quick controls or to exit. Click or double-click it to get back to the full window.";
+    public string TrayNoticeText => "Right-click the tray icon for quick controls or to exit. Click or double-click it to get back to the full window. If it's hidden under the ^ arrow, drag it onto the taskbar to keep it in view.";
 
     public void Dispose()
     {
@@ -576,6 +603,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         () =>
         {
             OnPropertyChanged(nameof(HasMainHotkey));
+            OnPropertyChanged(nameof(SetupMicTestHint));
             OnPropertyChanged(nameof(MainHotkeySummary));
             ApplyHotkeys();
             Save();
@@ -599,11 +627,47 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var customCount = hotkeyRegistrations.Count - 1;
         LogHotkeysApplied(mic.MuteMode, mic.Hotkey.Key, mic.Hotkey.AlternativeKey, customCount);
 
-        void Register(HotkeySettings settings, string name, Action<bool> handler) => hotkeyRegistrations.Add(hotkeys.Register(settings, pressed =>
+        void Register(HotkeySettings settings, string name, Action<bool> handler)
         {
-            LogHotkeyEvent(name, pressed ? "pressed" : "released");
+            var registration = new HotkeyRegistration(handler, () => LogHeldHotkeyReleased(name));
+            registration.Inner = hotkeys.Register(settings, pressed =>
+            {
+                LogHotkeyEvent(name, pressed ? "pressed" : "released");
+                registration.OnEvent(pressed);
+            });
+            hotkeyRegistrations.Add(registration);
+        }
+    }
+
+    /// <summary>
+    /// A registered hotkey that remembers whether it's held. Re-applying the hotkeys (a setting changed while a key
+    /// was down) ends the hold: the new registration never saw the press, so it ignores the release, and a mouse
+    /// button doesn't repeat its press. Without this, push-to-talk held on a mouse button stayed live after letting
+    /// go, and a held volume key kept changing the volume.
+    /// </summary>
+    private sealed class HotkeyRegistration(Action<bool> handler, Action onReleasedByDispose) : IDisposable
+    {
+        private bool isHeld;
+
+        public IDisposable? Inner { get; set; }
+
+        public void OnEvent(bool pressed)
+        {
+            isHeld = pressed;
             handler(pressed);
-        }));
+        }
+
+        public void Dispose()
+        {
+            Inner?.Dispose();
+            Inner = null;
+            if (isHeld)
+            {
+                isHeld = false;
+                onReleasedByDispose();
+                handler(false);
+            }
+        }
     }
 
     private void SetMute(bool? mute)
@@ -668,6 +732,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MicrophoneStatus));
         OnPropertyChanged(nameof(MicrophoneStatusDetail));
         OnPropertyChanged(nameof(ToggleMuteText));
+        OnPropertyChanged(nameof(ShowsMicTest));
+        OnPropertyChanged(nameof(SetupMicTestHint));
         OnPropertyChanged(nameof(CurrentIcon));
         OnPropertyChanged(nameof(IsOverlayVisible));
         OnPropertyChanged(nameof(MicrophoneVolume));
@@ -692,6 +758,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(PlaybackDeviceId));
         OnPropertyChanged(nameof(MicrophoneStatusDetail));
         LogDevices(Microphones.Count - 1, outputs.Count, SelectedMicrophoneId);
+
+        // With All microphones, listen to the new set of devices.
+        if (SelectedMicrophoneId == AppSettings.AllDevices)
+        {
+            RestartLevelMonitoring();
+        }
 
         void Replace(ObservableCollection<AudioDeviceInfo> target, AudioDeviceInfo[] items, string selectedId, string selectedProperty)
         {
@@ -728,10 +800,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            return new Bitmap(path);
+            using var stream = File.OpenRead(path);
+            var header = new byte[256 * 1024]; // enough for a JPEG's size after its EXIF data
+            var length = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+            if (!Imaging.ImageSize.IsReasonable(header.AsSpan(0, length)))
+            {
+                return null;
+            }
+
+            stream.Position = 0;
+            return new Bitmap(stream);
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException
+            or OutOfMemoryException || ex.GetType() == typeof(Exception))
         {
+            // Skia reports pixels it can't allocate (an image too large to decode) as a plain Exception.
             return null;
         }
     }
@@ -792,6 +875,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [LoggerMessage(Level = LogLevel.Debug, Message = "Hotkey {Name} {Event}")]
     private partial void LogHotkeyEvent(string name, string @event);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Hotkey {Name} released: the hotkeys changed while it was held")]
+    private partial void LogHeldHotkeyReleased(string name);
+
     [LoggerMessage(Level = LogLevel.Debug, Message = "Custom hotkey {Key} / {AlternativeKey} -> {Action} (exclusive: {Suppress})")]
     private partial void LogCustomHotkey(Hotkeys.HotkeyGesture key, Hotkeys.HotkeyGesture alternativeKey, HotkeyAction action, bool suppress);
 
@@ -803,6 +889,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Showing the 'still running in the tray' notice")]
     private partial void LogTrayNoticeShown();
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Opened Windows' tray icon settings: {Opened}")]
+    private partial void LogTrayIconSettingsOpened(bool opened);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "First run of an installed copy: turning on Start with Windows")]
     private partial void LogFirstRunAutostart();

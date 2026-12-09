@@ -26,8 +26,14 @@ MicControl is the successor to and inspired by [MicSwitch](https://github.com/iX
 - **Installs for everyone or just you** (no admin needed for just you), and **updates itself** from GitHub Releases, verified before it runs
 - **MicSwitch 1.x settings are imported** automatically on first start
 
+## Roadmap
+1.0.1 fixes reliability problems (graphics driver resets, the 72-hour autostart limit) and is the first release delivered by the signed in-app updater. Next up: device aliases and other 1.x features, an audio engine with voice processing and noise removal, per-app capture, Linux (KDE Plasma on Wayland), and output buses for streaming. macOS follows next year. See [ROADMAP.md](ROADMAP.md) for the full plans.
+
 ## Install
 Download `MicControl-Setup-<version>.exe` from [Releases](https://github.com/ChaoticHolon/MicControl/releases) and choose **Everyone on this PC** (Program Files, needs admin) or **Just me** (your own Programs folder, no admin). Settings stay in your own `%APPDATA%\MicControl` either way. Windows SmartScreen may warn because the setup isn't code-signed (yet): choose **More info → Run anyway**. For unattended installs: `MicControl-Setup-<version>.exe --install --silent --scope=all` (or `--scope=user`); uninstall with `MicControl.exe --uninstall --silent`.
+
+### Using it with Discord, Zoom and other voice apps
+MicControl mutes the microphone itself, for every app at once, so let it be the only thing that switches your microphone. In each voice app, use voice activity or an open microphone instead of that app's own push-to-talk, and turn off the app's "automatically adjust microphone volume" if you keep the input volume in MicControl. If you do want an app's own push-to-talk on the same key, leave **Exclusive** off: an exclusive key is hidden from every other app.
 
 ## How to build
 
@@ -45,14 +51,20 @@ In Visual Studio, open `Sources\MicControl.slnx`, set **MicControl** as the star
 
 To build the setup, run `installer\build.ps1` from the repository root. It writes `artifacts\MicControl-Setup-<version>.exe`, which is the app itself published as one file: started under that name it shows the installer.
 
-Releases: pushing a `vMAJOR.MINOR.PATCH` tag (e.g. `v1.1.0`) on a commit in `master` builds the setup in GitHub Actions as a draft release with a `SHA512SUMS` file. The tag must match `<Version>` in `Sources\Directory.Build.props`. The developer then signs `SHA512SUMS` with the release key, which never leaves their PC, and publishes the release (`tools\Signing.ps1 SignRelease v1.1.0`). The in-app updater only installs a setup whose SHA-512 is in a `SHA512SUMS` carrying that signature.
+Releases: pushing a `vMAJOR.MINOR.PATCH` tag (e.g. `v1.1.0`) on a commit in `master` builds the setup in GitHub Actions as a draft release with a `SHA512SUMS` file. The tag must match `<Version>` in `Sources\Directory.Build.props`. The developer then signs `SHA512SUMS` with the two release keys (Ed25519 and post-quantum ML-DSA-87), which never leave their PC, and publishes the release (`tools\Signing.ps1 SignRelease v1.1.0`). The in-app updater only installs a setup whose SHA-512 is in a `SHA512SUMS` carrying both signatures.
 
 ### Verifying a download
-Every release has `SHA512SUMS` and its Ed25519 signature `SHA512SUMS.sig`, made with `ssh-keygen`. The trusted keys are in [`docs/release_signers`](docs/release_signers). With OpenSSH (built into Windows 10 and 11, macOS and Linux), in the folder with the downloads:
+Every release has `SHA512SUMS` and two signatures of it: `SHA512SUMS.sig` (Ed25519, made with `ssh-keygen`; keys in [`docs/release_signers`](docs/release_signers)) and `SHA512SUMS.ml-dsa-87.sig` (ML-DSA-87, the post-quantum FIPS 204 signature, made with OpenSSL; keys in [`docs/release_signers.ml-dsa-87.pem`](docs/release_signers.ml-dsa-87.pem)). Either one is enough to check a download by hand; the app checks both. With OpenSSH (built into Windows 10 and 11, macOS and Linux), in the folder with the downloads:
 
 ```
 ssh-keygen -Y verify -f release_signers -I release@miccontrol -n miccontrol-release -s SHA512SUMS.sig < SHA512SUMS
 sha512sum -c SHA512SUMS --ignore-missing
+```
+
+With OpenSSL 3.5 or later, the post-quantum signature:
+
+```
+openssl pkeyutl -verify -pubin -inkey release_signers.ml-dsa-87.pem -rawin -in SHA512SUMS -sigfile SHA512SUMS.ml-dsa-87.sig -pkeyopt context-string:miccontrol-release
 ```
 
 On Windows without `sha512sum`, compare `(Get-FileHash MicControl-Setup-1.0.0.exe -Algorithm SHA512).Hash` with the line in `SHA512SUMS`. Commits and release tags are signed too, so GitHub shows them as Verified.

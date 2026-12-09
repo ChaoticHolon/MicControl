@@ -51,6 +51,7 @@ public partial class App : Application
     private AppShutdown? appShutdown;
     private Action? cleanup;
     private Timer? watchdogTimer;
+    private volatile OverlayWindow? currentOverlay;
 
     /// <summary>Used by the XAML previewer and headless tests; nothing is composed.</summary>
     public App()
@@ -129,6 +130,7 @@ public partial class App : Application
         (appLogger, fileLogger, appShutdown) = (logger, fileLogs, shutdown);
         logLevels.Minimum = (LogLevel)settings.Current.LogLevel;
         LogUnhandledExceptions(logger, fileLogs);
+        Avalonia.Logging.Logger.Sink = new AvaloniaLogSink(services.GetRequiredService<ILoggerFactory>().CreateLogger("Avalonia"));
         if (logger.IsEnabled(LogLevel.Information))
         {
             LogStarting(logger, AppVersion, OsVersion, capabilities.LimitationNotice is null, settings.Directory, options.IsAutostart);
@@ -136,6 +138,11 @@ public partial class App : Application
 
         LogLogging(logger, logLevels.Minimum, fileLogs.FilePath);
         LogSettingsLoaded(logger, settings.Current.Version, settings.Current.SetupCompleted, settings.Current.Window.AppMode, settings.MigratedFromLegacy);
+        if (settings.LoadError is { } loadError)
+        {
+            LogSettingsUnreadable(logger, settings.Directory, loadError);
+        }
+
         ApplyTheme(settings.Current.Window.Theme);
 
         if (settings.MigratedFromLegacy)
@@ -149,6 +156,20 @@ public partial class App : Application
                 LogAutostartMigrationFailed(logger, ex);
             }
         }
+
+        // Off the UI thread: it queries Task Scheduler, and a slow answer mustn't hold up the hotkeys.
+        var startup = services.GetRequiredService<IStartupRegistration>();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                startup.RepairEntries();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or IOException or System.ComponentModel.Win32Exception)
+            {
+                LogAutostartRepairFailed(logger, ex);
+            }
+        });
 
         var hotkeys = services.GetRequiredService<IGlobalHotkeys>();
         HotkeyBox.CapturingChanged += (_, capturing) => hotkeys.IsPaused = capturing;
@@ -190,6 +211,7 @@ public partial class App : Application
             var overlay = ActivatorUtilities.CreateInstance<OverlayWindow>(services);
             overlay.Closed += (_, _) => ReplaceWhenDestroyed("overlay", () => CreateOverlay().SyncVisibility());
             guard.Watch(overlay, "overlay");
+            currentOverlay = overlay;
             return overlay;
         }
 
@@ -313,24 +335,94 @@ public partial class App : Application
     private void StartWatchdog(ILogger logger, FileLoggerProvider fileLogs, IGlobalHotkeys hotkeys)
     {
         var watchdog = new UiWatchdog(ping => Avalonia.Threading.Dispatcher.UIThread.Post(ping), missesBeforeFailure: 3);
+        // The overlay must keep drawing: each check asks it for a frame. After an NVIDIA driver reset (2026-12-04/05
+        // on the developer's PC) Avalonia's compositor thread spun one core for hours: the overlay disappeared and the
+        // tray stopped working while the UI thread still answered the pings above. A hidden overlay needs no frames.
+        var frames = new UiWatchdog(ping => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (currentOverlay is { IsVisible: true } overlay)
+            {
+                overlay.RequestAnimationFrame(_ => ping());
+            }
+            else
+            {
+                ping();
+            }
+        }), missesBeforeFailure: 3);
+        // MicControl is idle almost all the time, so most of a core for a minute is a loop that won't stop by itself.
+        // That stuck loop measured exactly one core (about 4% of the developer's 24 threads), so the bar is below it.
+        var cpuWatchdog = new CpuWatchdog(busyCores: 0.75, busyChecksBeforeRunaway: 3);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         var interval = TimeSpan.FromSeconds(20);
+        var framesReported = false;
+        cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed);
         watchdogTimer = new Timer(_ =>
         {
             switch (watchdog.Check())
             {
                 case UiWatchdogState.Late:
                     LogUiLate(logger, watchdog.Misses * (int)interval.TotalSeconds);
-                    break;
+                    return; // a busy UI thread also delays frames; judge those once it answers again
                 case UiWatchdogState.Failed:
-                    watchdogTimer?.Dispose();
                     LogUiStopped(logger, watchdog.Misses * (int)interval.TotalSeconds, options?.Relaunch is not null);
-                    (hotkeys as IDisposable)?.Dispose();
-                    fileLogs.Dispose();
-                    options?.Relaunch?.Invoke();
-                    Environment.Exit(3);
+                    EndAndRelaunch();
+                    return;
+            }
+
+            var frameState = frames.Check();
+            var cpuState = cpuWatchdog.Check(ProcessCpuTime(), clock.Elapsed);
+            var noFramesFor = frames.Misses * (int)interval.TotalSeconds;
+            if (frameState != UiWatchdogState.Healthy && cpuState != CpuWatchdogState.Normal)
+            {
+                // Not drawing and burning a core: the stuck compositor. Recover now rather than after a minute.
+                LogDrawingStuck(logger, noFramesFor, cpuWatchdog.Cores * 100, options?.Relaunch is not null);
+                EndAndRelaunch();
+                return;
+            }
+
+            switch (cpuState)
+            {
+                case CpuWatchdogState.Busy:
+                    LogCpuBusy(logger, cpuWatchdog.Cores * 100, cpuWatchdog.BusyChecks * (int)interval.TotalSeconds, ThreadCount());
                     break;
+                case CpuWatchdogState.Runaway:
+                    LogCpuRunaway(logger, cpuWatchdog.Cores * 100, cpuWatchdog.BusyChecks * (int)interval.TotalSeconds, options?.Relaunch is not null);
+                    EndAndRelaunch();
+                    return;
+            }
+
+            // Frames alone can pause harmlessly (e.g. displays asleep), so without the CPU load they're only logged.
+            if (frameState == UiWatchdogState.Failed && !framesReported)
+            {
+                framesReported = true;
+                LogFramesStopped(logger, noFramesFor);
+            }
+            else if (frameState == UiWatchdogState.Healthy && framesReported)
+            {
+                framesReported = false;
+                LogFramesResumed(logger);
             }
         }, null, interval, interval);
+        void EndAndRelaunch()
+        {
+            watchdogTimer?.Dispose();
+            (hotkeys as IDisposable)?.Dispose();
+            fileLogs.Dispose();
+            options?.Relaunch?.Invoke();
+            Environment.Exit(3);
+        }
+    }
+
+    private static TimeSpan ProcessCpuTime()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.TotalProcessorTime;
+    }
+
+    private static int ThreadCount()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.Threads.Count;
     }
 
     private void Exit(IClassicDesktopStyleApplicationLifetime desktop, MainWindow window, ILogger logger, string reason)
@@ -359,11 +451,17 @@ public partial class App : Application
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not replace MicSwitch autostart entries")]
     private static partial void LogAutostartMigrationFailed(ILogger logger, Exception exception);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not check or repair the autostart entry")]
+    private static partial void LogAutostartRepairFailed(ILogger logger, Exception exception);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Starting MicControl {Version} on {Os}; full hotkey access: {FullAccess}; settings: {SettingsDirectory}; autostart: {IsAutostart}")]
     private static partial void LogStarting(ILogger logger, Version? version, OperatingSystem os, bool fullAccess, string settingsDirectory, bool isAutostart);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Log detail {Level}; writing to {File}")]
     private static partial void LogLogging(ILogger logger, LogLevel level, string file);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Settings in {Directory} couldn't be read, so defaults apply and changes aren't saved until the next start")]
+    private static partial void LogSettingsUnreadable(ILogger logger, string directory, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Settings loaded: version {Version}, setup completed {SetupCompleted}, app mode {AppMode}, imported from MicSwitch {Migrated}")]
     private static partial void LogSettingsLoaded(ILogger logger, int version, bool setupCompleted, AppMode appMode, bool migrated);
@@ -391,6 +489,21 @@ public partial class App : Application
 
     [LoggerMessage(Level = LogLevel.Critical, Message = "UI thread stopped processing work for about {Seconds} s: releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
     private static partial void LogUiStopped(ILogger logger, int seconds, bool restarting);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "The overlay hasn't drawn for about {Seconds} s while CPU use is {Percent:F0}% of one core: drawing is stuck; releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
+    private static partial void LogDrawingStuck(ILogger logger, int seconds, double percent, bool restarting);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The overlay hasn't drawn for about {Seconds} s (CPU is quiet, so not restarting)")]
+    private static partial void LogFramesStopped(ILogger logger, int seconds);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The overlay is drawing again")]
+    private static partial void LogFramesResumed(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "High CPU use: {Percent:F0}% of one core for about {Seconds} s ({Threads} threads)")]
+    private static partial void LogCpuBusy(ILogger logger, double percent, int seconds, int threads);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "CPU use stayed at {Percent:F0}% of one core for about {Seconds} s: something is stuck in a loop; releasing the keyboard hook and ending this copy (restarting: {Restarting})")]
+    private static partial void LogCpuRunaway(ILogger logger, double percent, int seconds, bool restarting);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "UI loop ended (exit code {ExitCode}, reason: {Reason})")]
     private static partial void LogMainLoopEnded(ILogger logger, int exitCode, string reason);

@@ -21,6 +21,18 @@ internal static class Program
 
     private const string RelaunchedFromArgument = "--relaunched-from=";
 
+    /// <summary>
+    /// Draw on the CPU, not the GPU. MicControl's windows are small and mostly idle, so the GPU gains nothing, and with
+    /// GPU drawing a graphics driver reset (TDR) left the app spinning a core with the overlay gone and the tray dead
+    /// until it was ended in Task Manager (2026-12-04, after an NVIDIA driver update started resetting several times
+    /// a day). The overlay's per-pixel transparency works the same in software mode.
+    /// </summary>
+    private static readonly Win32PlatformOptions RenderingOptions = new()
+    {
+        RenderingMode = [Win32RenderingMode.Software],
+        CompositionMode = [Win32CompositionMode.RedirectionSurface],
+    };
+
     private static int RunApp(string[] args)
     {
         WaitForRelaunchingCopy(args);
@@ -53,6 +65,7 @@ internal static class Program
         App? app = null;
         var exitCode = AppBuilder.Configure(() => app = new App(options))
             .UsePlatformDetect()
+            .With(RenderingOptions)
             .LogToTrace()
             .StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
 
@@ -97,6 +110,7 @@ internal static class Program
         var options = new AppOptions { RegisterPlatform = RegisterWindowsServices, Setup = setup };
         var exitCode = AppBuilder.Configure(() => new App(options))
             .UsePlatformDetect()
+            .With(RenderingOptions)
             .LogToTrace()
             .StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
         GC.KeepAlive(mutex);
@@ -116,6 +130,7 @@ internal static class Program
         .AddSingleton<IInputLevelMonitor, InputLevelMonitor>()
         .AddSingleton<ISoundPlayer, WasapiSoundPlayer>()
         .AddSingleton<IStartupRegistration, StartupService>()
+        .AddSingleton<ISystemSettingsPages, SystemSettingsPages>()
         .AddSingleton<IWindowInterop, WindowInterop>()
         .AddSingleton<IInstaller, WindowsInstaller>()
         .AddSingleton<IUpdateService, UpdateService>();

@@ -9,7 +9,7 @@ namespace MicControl;
 
 /// <summary>
 /// Updates from GitHub Releases: offers a newer release only when its <c>SHA512SUMS</c> carries the developer's
-/// signature (<see cref="ReleaseKeys"/>), downloads the setup (which is the app itself), checks it against that signed
+/// signatures, Ed25519 and post-quantum ML-DSA-87 (<see cref="ReleaseKeys"/>), downloads the setup (which is the app itself), checks it against that signed
 /// SHA-512, and runs it silently in the same scope (all users or just this user) as the current install. Development
 /// builds aren't installed and only report that.
 /// </summary>
@@ -56,13 +56,17 @@ public sealed partial class UpdateService(IInstaller installer, ILogger<UpdateSe
         // Verified now, so a release that can't be installed is never offered.
         var sums = await http.GetByteArrayAsync(release.Sha512SumsUrl).ConfigureAwait(false);
         var signature = await http.GetStringAsync(release.SignatureUrl).ConfigureAwait(false);
-        if (ReleaseFeed.VerifiedSha512(release, sums, signature, ReleaseKeys.Trusted) is not { } sha512)
+        var trusted = TrustedReleaseKeys.BuiltIn;
+        var mlDsaSignature = trusted.MLDsa87.Count > 0 && release.MLDsaSignatureUrl is { } mlDsaUrl
+            ? await http.GetByteArrayAsync(mlDsaUrl).ConfigureAwait(false)
+            : null;
+        if (ReleaseFeed.VerifiedSha512(release, sums, new ReleaseSignatures(signature, mlDsaSignature), trusted) is not { } sha512)
         {
-            LogNotSigned(release.Version, ReleaseKeys.Trusted.Count);
+            LogNotSigned(release.Version, trusted.Algorithms);
             return null;
         }
 
-        LogSignatureVerified(release.Version);
+        LogSignatureVerified(release.Version, trusted.Algorithms);
         pending = release;
         pendingSha512 = sha512;
         return release.Version.ToString(3);
@@ -159,14 +163,14 @@ public sealed partial class UpdateService(IInstaller installer, ILogger<UpdateSe
     [LoggerMessage(Level = LogLevel.Information, Message = "Downloading {Url} to {File}")]
     private partial void LogDownloading(Uri url, string file);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Release {Version} isn't signed by a trusted release key ({Keys} trusted), or its SHA512SUMS doesn't list the setup; not offering it")]
-    private partial void LogNotSigned(Version version, int keys);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Release {Version} isn't signed by a trusted release key with every required algorithm ({Algorithms}), or its SHA512SUMS doesn't list the setup; not offering it")]
+    private partial void LogNotSigned(Version version, string algorithms);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Update check: no release is published yet")]
     private partial void LogNoReleases();
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Release {Version}: SHA512SUMS signature verified")]
-    private partial void LogSignatureVerified(Version version);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Release {Version}: SHA512SUMS signatures verified ({Algorithms})")]
+    private partial void LogSignatureVerified(Version version, string algorithms);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Downloaded update {File} doesn't match its signed SHA-512; deleted it")]
     private partial void LogChecksumMismatch(string file);

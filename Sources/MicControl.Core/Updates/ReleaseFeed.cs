@@ -7,8 +7,32 @@ namespace MicControl.Updates;
 
 /// <summary>A published installer: its version, where to download it, and the signed checksums that verify it.</summary>
 /// <param name="Sha512SumsUrl">The release's <c>SHA512SUMS</c>.</param>
-/// <param name="SignatureUrl">The developer's signature of it, <c>SHA512SUMS.sig</c>.</param>
-public sealed record InstallerRelease(Version Version, Uri SetupUrl, string FileName, Uri Sha512SumsUrl, Uri SignatureUrl);
+/// <param name="SignatureUrl">The developer's Ed25519 signature of it, <c>SHA512SUMS.sig</c>.</param>
+/// <param name="MLDsaSignatureUrl">
+/// The developer's ML-DSA-87 signature of it, <c>SHA512SUMS.ml-dsa-87.sig</c>; <c>null</c> for releases made before
+/// 1.0.1 carried one.
+/// </param>
+public sealed record InstallerRelease(Version Version, Uri SetupUrl, string FileName, Uri Sha512SumsUrl, Uri SignatureUrl, Uri? MLDsaSignatureUrl = null);
+
+/// <summary>
+/// The signatures of a release's <c>SHA512SUMS</c>, one file per algorithm, each named after it. A new algorithm gets
+/// a new file, so older copies of MicControl keep checking the signatures they know.
+/// </summary>
+/// <param name="Ssh">The armored <c>SHA512SUMS.sig</c> (OpenSSH's SSHSIG format, which names its key type).</param>
+/// <param name="MLDsa87">The raw <c>SHA512SUMS.ml-dsa-87.sig</c>, or <c>null</c> if the release has none.</param>
+public sealed record ReleaseSignatures(string Ssh, byte[]? MLDsa87 = null);
+
+/// <summary>The keys a copy of MicControl trusts, per algorithm (<see cref="ReleaseKeys"/>).</summary>
+/// <param name="Ed25519">As <c>ssh-keygen</c> prints them: <c>ssh-ed25519 AAAA… comment</c>.</param>
+/// <param name="MLDsa87">Base64 SubjectPublicKeyInfo, the body of <c>openssl pkey -pubout</c>'s PEM.</param>
+public sealed record TrustedReleaseKeys(IReadOnlyList<string> Ed25519, IReadOnlyList<string> MLDsa87)
+{
+    /// <summary>The keys built into this version.</summary>
+    public static TrustedReleaseKeys BuiltIn { get; } = new(ReleaseKeys.Trusted, ReleaseKeys.TrustedMLDsa87);
+
+    /// <summary>The algorithms a release must be signed with: every one this copy trusts a key for.</summary>
+    public string Algorithms => MLDsa87.Count == 0 ? "Ed25519" : $"Ed25519 + {Security.MLDsa87.AlgorithmName}";
+}
 
 /// <summary>
 /// Reads MicControl releases from GitHub and decides what to install. The installer is
@@ -29,7 +53,17 @@ public static class ReleaseFeed
     /// </summary>
     public const string SignatureFileName = Sha512SumsFileName + ".sig";
 
-    /// <summary>What release signatures are made for (<c>ssh-keygen -n</c>), so no other signature of that key passes.</summary>
+    /// <summary>
+    /// The ML-DSA-87 (FIPS 204) signature of <see cref="Sha512SumsFileName"/>, raw, with the context string
+    /// <see cref="SignatureNamespace"/>: <c>openssl pkeyutl -sign -rawin -pkeyopt context-string:miccontrol-release</c>
+    /// with the developer's post-quantum release key (<see cref="ReleaseKeys.TrustedMLDsa87"/>).
+    /// </summary>
+    public const string MLDsaSignatureFileName = Sha512SumsFileName + ".ml-dsa-87.sig";
+
+    /// <summary>
+    /// What release signatures are made for (<c>ssh-keygen -n</c>, ML-DSA's context string), so no other signature of
+    /// those keys passes.
+    /// </summary>
     public const string SignatureNamespace = "miccontrol-release";
 
     /// <summary>
@@ -52,6 +86,7 @@ public static class ReleaseFeed
         Uri? setupUrl = null;
         Uri? sumsUrl = null;
         Uri? signatureUrl = null;
+        Uri? mlDsaSignatureUrl = null;
         foreach (var asset in assets.EnumerateArray())
         {
             var name = Text(asset, "name");
@@ -67,11 +102,15 @@ public static class ReleaseFeed
             {
                 signatureUrl = HttpsUrl(asset);
             }
+            else if (string.Equals(name, MLDsaSignatureFileName, StringComparison.Ordinal))
+            {
+                mlDsaSignatureUrl = HttpsUrl(asset);
+            }
         }
 
         return setupUrl is null || sumsUrl is null || signatureUrl is null
             ? null
-            : new InstallerRelease(version, setupUrl, expectedName, sumsUrl, signatureUrl);
+            : new InstallerRelease(version, setupUrl, expectedName, sumsUrl, signatureUrl, mlDsaSignatureUrl);
     }
 
     /// <summary>
@@ -82,7 +121,8 @@ public static class ReleaseFeed
     {
         foreach (var line in sums.Split('\n'))
         {
-            var trimmed = line.Trim();
+            // A byte order mark (from an editor or Windows PowerShell 5.1's UTF-8) isn't part of the hash.
+            var trimmed = line.Trim().TrimStart('\uFEFF');
             var space = trimmed.IndexOf(' ', StringComparison.Ordinal);
             if (space != 128 || !trimmed[..space].All(Uri.IsHexDigit))
             {
@@ -100,16 +140,51 @@ public static class ReleaseFeed
     }
 
     /// <summary>
-    /// The SHA-512 the setup must have: its entry in <paramref name="sha512Sums"/>, but only when
-    /// <paramref name="signature"/> is a valid signature of exactly those bytes by one of
-    /// <paramref name="trustedKeys"/>. <c>null</c> otherwise: an unsigned release is never installed.
+    /// The SHA-512 the setup must have: its entry in <paramref name="sha512Sums"/>, but only when every algorithm in
+    /// <paramref name="trusted"/> signed exactly those bytes with one of its keys: Ed25519 always, and ML-DSA-87 as
+    /// soon as a key for it is trusted, so a quantum computer that forges one of them alone gets nothing installed and
+    /// a release can't pass by leaving a signature out. <c>null</c> otherwise: an unsigned release is never installed.
     /// </summary>
-    public static string? VerifiedSha512(InstallerRelease release, ReadOnlySpan<byte> sha512Sums, string signature, IEnumerable<string> trustedKeys)
+    public static string? VerifiedSha512(InstallerRelease release, ReadOnlySpan<byte> sha512Sums, ReleaseSignatures signatures, TrustedReleaseKeys trusted)
     {
         ArgumentNullException.ThrowIfNull(release);
-        return SshSignature.Verify(sha512Sums, signature, SignatureNamespace, trustedKeys)
+        ArgumentNullException.ThrowIfNull(signatures);
+        ArgumentNullException.ThrowIfNull(trusted);
+        return IsSigned(sha512Sums, signatures, trusted)
             ? FindSha512(System.Text.Encoding.UTF8.GetString(sha512Sums), release.FileName)
             : null;
+    }
+
+    /// <summary>Whether every algorithm <paramref name="trusted"/> has keys for signed <paramref name="sha512Sums"/>.</summary>
+    public static bool IsSigned(ReadOnlySpan<byte> sha512Sums, ReleaseSignatures signatures, TrustedReleaseKeys trusted)
+    {
+        ArgumentNullException.ThrowIfNull(signatures);
+        ArgumentNullException.ThrowIfNull(trusted);
+        if (!SshSignature.Verify(sha512Sums, signatures.Ssh, SignatureNamespace, trusted.Ed25519))
+        {
+            return false;
+        }
+
+        if (trusted.MLDsa87.Count == 0)
+        {
+            return true;
+        }
+
+        if (signatures.MLDsa87 is not { } mlDsa)
+        {
+            return false;
+        }
+
+        var context = System.Text.Encoding.UTF8.GetBytes(SignatureNamespace);
+        foreach (var key in trusted.MLDsa87)
+        {
+            if (MLDsa87.ParsePublicKey(key) is { } publicKey && MLDsa87.Verify(publicKey, sha512Sums, context, mlDsa))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Accepts "2.1.0" or "v2.1.0"; the result always has major, minor and build.</summary>

@@ -5,12 +5,15 @@ Sets up and uses MicControl's signing keys. Runs in Windows PowerShell 5.1 and P
 .DESCRIPTION
 GitSigning     Signs your commits and tags, so GitHub shows them as Verified. Run it once per PC.
 CloudKey       Makes the key cloud sessions sign their commits with (.claude/hooks/git-signing.sh).
-NewReleaseKey  Makes the release key. The updater only installs releases whose SHA512SUMS it has signed.
-SignRelease    Checks a draft release made by the Release workflow, signs its SHA512SUMS and publishes it.
-Status         Shows what is set up.
+NewReleaseKey       Makes the release key. The updater only installs releases whose SHA512SUMS it has signed.
+NewMLDsaReleaseKey  Makes the post-quantum (ML-DSA-87) release key, which signs SHA512SUMS next to the release key.
+SignRelease         Checks a draft release made by the Release workflow, signs its SHA512SUMS with both release
+                    keys and publishes it.
+Status              Shows what is set up.
 
-All keys are Ed25519 and made by ssh-keygen (OpenSSH ships with Windows 10 and 11). Private keys stay on this PC,
-except the cloud key, which is meant to live in the cloud environment.
+The commit, cloud and release keys are Ed25519 and made by ssh-keygen (OpenSSH ships with Windows 10 and 11). The
+ML-DSA-87 release key is made and used by OpenSSL 3.5 or later (OpenSSH has no post-quantum signatures yet). Private
+keys stay on this PC, except the cloud key, which is meant to live in the cloud environment.
 
 .EXAMPLE
 tools\Signing.ps1 GitSigning
@@ -21,7 +24,7 @@ tools\Signing.ps1 SignRelease v1.0.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('GitSigning', 'CloudKey', 'NewReleaseKey', 'SignRelease', 'Status')]
+    [ValidateSet('GitSigning', 'CloudKey', 'NewReleaseKey', 'NewMLDsaReleaseKey', 'SignRelease', 'Status')]
     [string]$Action,
 
     [Parameter(Position = 1)]
@@ -40,6 +43,15 @@ $OnWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
 $SshDir = Join-Path $HOME '.ssh'
 $GitKey = Join-Path $SshDir 'github_signing_ed25519'
 $ReleaseKey = Join-Path (Join-Path $HOME '.miccontrol') 'release_signing_ed25519'
+# ML-DSA-87 (FIPS 204): an encrypted PKCS#8 PEM and its public key, made by OpenSSL. The app checks its signatures
+# itself (Security/MLDsa87.cs), with the context string $Namespace.
+$MLDsaKey = Join-Path (Join-Path $HOME '.miccontrol') 'release_signing_ml-dsa-87.pem'
+$MLDsaPublicKey = Join-Path (Join-Path $HOME '.miccontrol') 'release_signing_ml-dsa-87.pub.pem'
+$MLDsaSignersPath = 'docs/release_signers.ml-dsa-87.pem'
+$MLDsaSignatureName = 'SHA512SUMS.ml-dsa-87.sig'
+# OpenSSL reads the passphrase from this variable of this process only (-pass env:), so it never appears in a
+# command line.
+$PassphraseVariable = 'MICCONTROL_ML_DSA_PASSPHRASE'
 
 # Windows' own OpenSSH: Git for Windows has its own copy, but only Windows' talks to the Windows SSH agent.
 $SshKeygen = 'ssh-keygen'
@@ -283,6 +295,151 @@ function New-ReleaseKey {
     Write-Host '     can only get a new key from an update signed by this one.'
 }
 
+function Get-OpenSsl {
+    $command = Get-Command openssl -ErrorAction SilentlyContinue
+    if (-not $command) {
+        throw 'The ML-DSA release key needs OpenSSL 3.5 or later: scoop install openssl, or winget install -e --id ShiningLight.OpenSSL.Light (then open a new terminal).'
+    }
+
+    $algorithms = & $command.Source list -signature-algorithms 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not ($algorithms -match 'ML-DSA-87')) {
+        throw "$($command.Source) ($(& $command.Source version)) has no ML-DSA-87; it needs OpenSSL 3.5 or later."
+    }
+
+    return $command.Source
+}
+
+# The base64 body of each PEM block in a file (comment lines before them are skipped, as OpenSSL does). Wrap calls in
+# @(...): PowerShell unrolls a one-element result to the string itself, and [0] of that is its first letter.
+function Get-PemBodies([string]$Path) {
+    $bodies = @()
+    $current = $null
+    foreach ($line in Get-Content $Path) {
+        $line = $line.Trim()
+        if ($line -like '-----BEGIN *') {
+            $current = ''
+        }
+        elseif ($line -like '-----END *') {
+            if ($null -ne $current) {
+                $bodies += $current
+            }
+
+            $current = $null
+        }
+        elseif ($null -ne $current) {
+            $current += $line
+        }
+    }
+
+    return $bodies
+}
+
+function Set-Passphrase([string]$Passphrase) {
+    [Environment]::SetEnvironmentVariable($PassphraseVariable, $Passphrase, 'Process')
+}
+
+function Clear-Passphrase {
+    [Environment]::SetEnvironmentVariable($PassphraseVariable, $null, 'Process')
+}
+
+function Read-Passphrase([string]$Prompt) {
+    $secure = Read-Host $Prompt -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    }
+    finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+}
+
+function Get-MLDsaFingerprint {
+    $body = @(Get-PemBodies $MLDsaPublicKey)[0]
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        return 'SHA256:' + [Convert]::ToBase64String($hash.ComputeHash([Convert]::FromBase64String($body))).TrimEnd('=')
+    }
+    finally {
+        $hash.Dispose()
+    }
+}
+
+function New-MLDsaReleaseKey {
+    if (Test-Path $MLDsaKey) {
+        throw "There's already an ML-DSA release key at $MLDsaKey. A second one needs a new name and a release that trusts both (see ReleaseKeys.cs)."
+    }
+
+    $openssl = Get-OpenSsl
+    New-Item -ItemType Directory -Force (Split-Path $MLDsaKey) | Out-Null
+
+    # The passphrase is settled before any key exists: one the password manager generated, or one made here.
+    # Every prompt is masked, so a paste in the wrong place never shows it.
+    $passphrase = Read-Passphrase 'Paste a passphrase your password manager generated (right-click), or just press Enter to have one generated'
+    if (-not $passphrase) {
+        $passphrase = New-Passphrase
+        Copy-Text $passphrase 'The generated passphrase'
+        Write-Host 'Save it in your password manager now, as "MicControl ML-DSA release key".'
+    }
+    elseif ($passphrase.Length -lt 32) {
+        throw 'That passphrase is shorter than 32 characters; use a generated one. Nothing was created.'
+    }
+    else {
+        Write-Host 'Make sure it is saved in your password manager as "MicControl ML-DSA release key".'
+    }
+
+    # Proof that the password manager has it: it must be pasted back from there. An empty answer (a stray Enter
+    # from the paste) just asks again.
+    $confirmed = $false
+    for ($try = 0; $try -lt 3 -and -not $confirmed; $try++) {
+        $again = Read-Passphrase 'Paste it back from your password manager to confirm (right-click), then Enter'
+        if (-not $again) {
+            continue
+        }
+
+        if ($again -cne $passphrase) {
+            Clear-Clipboard
+            throw "That isn't the same passphrase. Nothing was created; run NewMLDsaReleaseKey again."
+        }
+
+        $confirmed = $true
+    }
+
+    Clear-Clipboard
+    if (-not $confirmed) {
+        throw 'No passphrase was pasted back. Nothing was created; run NewMLDsaReleaseKey again.'
+    }
+
+    Set-Passphrase $passphrase
+    $passphrase = $null
+    $again = $null
+    $created = $false
+    try {
+        Invoke-Native $openssl @('genpkey', '-algorithm', 'ML-DSA-87', '-aes-256-cbc', '-pass', "env:$PassphraseVariable", '-out', $MLDsaKey)
+        if ((Get-Content $MLDsaKey -TotalCount 1) -ne '-----BEGIN ENCRYPTED PRIVATE KEY-----') {
+            throw "The ML-DSA release key didn't get its passphrase."
+        }
+
+        Invoke-Native $openssl @('pkey', '-in', $MLDsaKey, '-passin', "env:$PassphraseVariable", '-pubout', '-out', $MLDsaPublicKey)
+        $created = $true
+    }
+    finally {
+        Clear-Passphrase
+        # Never leave a half-made key behind.
+        if (-not $created) {
+            Remove-Item $MLDsaKey, $MLDsaPublicKey -ErrorAction SilentlyContinue
+            Write-Host 'Nothing was kept; run NewMLDsaReleaseKey again.'
+        }
+    }
+
+    Write-Host 'Created the ML-DSA-87 release key, protected by that passphrase. SignRelease asks for it at every release,'
+    Write-Host 'after the Ed25519 release key''s.'
+    Write-Host ''
+    Write-Host "ML-DSA-87 release key $(Get-MLDsaFingerprint), saved as $MLDsaKey"
+    Write-Host "Public key (also in $MLDsaPublicKey; it is public: it goes into the app and $MLDsaSignersPath):"
+    Get-Content $MLDsaPublicKey | Write-Host
+    Write-Host 'Next: back up BOTH files of the key and the passphrase, apart from this PC, like the Ed25519 release key.'
+}
+
 function Get-Sha512Sums([string]$Path) {
     $entries = @{}
     foreach ($line in Get-Content $Path) {
@@ -320,8 +477,10 @@ function Publish-Release {
     }
 
     $names = @($release.assets | ForEach-Object { $_.name })
-    if ($names -contains 'SHA512SUMS.sig') {
-        throw "The draft for $Tag already has a SHA512SUMS.sig; delete it from the draft to sign again."
+    foreach ($signature in 'SHA512SUMS.sig', $MLDsaSignatureName) {
+        if ($names -contains $signature) {
+            throw "The draft for $Tag already has a $signature; delete it from the draft to sign again."
+        }
     }
 
     if ($names -notcontains 'SHA512SUMS') {
@@ -364,6 +523,34 @@ function Publish-Release {
             throw "$Tag doesn't trust the key $ReleaseKey ($SignersPath at that tag doesn't list it), so its updater would refuse its own signature."
         }
 
+        # The same for the ML-DSA key, once the tag's version trusts one: its updater then refuses releases without it.
+        $mlDsaSigners = Join-Path $dir 'release_signers.ml-dsa-87.pem'
+        $mlDsaTrusted = @()
+        # Older tags have no such file (gh then fails). Windows PowerShell turns a native command's error output into a
+        # terminating error under 'Stop', so not here.
+        $ErrorActionPreference = 'Continue'
+        $mlDsaFile = & gh api "repos/$Repository/contents/$($MLDsaSignersPath)?ref=$Tag" -H 'Accept: application/vnd.github.raw' 2>$null
+        $found = $LASTEXITCODE -eq 0
+        $ErrorActionPreference = 'Stop'
+        if ($found) {
+            $mlDsaFile | Set-Content -Path $mlDsaSigners
+            $mlDsaTrusted = @(Get-PemBodies $mlDsaSigners)
+        }
+
+        $signMLDsa = $false
+        if ($mlDsaTrusted.Count -gt 0 -or (Test-Path $MLDsaKey)) {
+            if (-not (Test-Path $MLDsaKey)) {
+                throw "$Tag trusts an ML-DSA release key, but there's none at $MLDsaKey."
+            }
+
+            if ($mlDsaTrusted -notcontains @(Get-PemBodies $MLDsaPublicKey)[0]) {
+                throw "$Tag doesn't trust the ML-DSA key $MLDsaKey ($MLDsaSignersPath at that tag doesn't list it). Copies that trust it would refuse this release; add it to ReleaseKeys.cs and $MLDsaSignersPath first."
+            }
+
+            $openssl = Get-OpenSsl
+            $signMLDsa = $true
+        }
+
         Write-Host "Signing SHA512SUMS with $(Get-Fingerprint $ReleaseKey): paste the release key's passphrase from your password manager (right-click)..."
         Invoke-Native $SshKeygen @('-Y', 'sign', '-f', $ReleaseKey, '-n', $Namespace, $sums)
 
@@ -372,13 +559,39 @@ function Publish-Release {
             throw "The new signature doesn't verify against $SignersPath; nothing was published."
         }
 
+        $mlDsaSignature = Join-Path $dir $MLDsaSignatureName
+        if ($signMLDsa) {
+            # An empty answer (a stray Enter from the paste) asks again.
+            $passphrase = ''
+            while (-not $passphrase) {
+                $passphrase = Read-Passphrase "Signing SHA512SUMS with ML-DSA-87 $(Get-MLDsaFingerprint): paste the ML-DSA release key's passphrase (right-click), then Enter"
+            }
+
+            Set-Passphrase $passphrase
+            $passphrase = $null
+            try {
+                Invoke-Native $openssl @('pkeyutl', '-sign', '-inkey', $MLDsaKey, '-passin', "env:$PassphraseVariable", '-rawin', '-in', $sums, '-out', $mlDsaSignature, '-pkeyopt', "context-string:$Namespace")
+            }
+            finally {
+                Clear-Passphrase
+            }
+
+            # The check the updater makes, by OpenSSL itself, against the key the tag lists.
+            Invoke-Native $openssl @('pkeyutl', '-verify', '-pubin', '-inkey', $MLDsaPublicKey, '-rawin', '-in', $sums, '-sigfile', $mlDsaSignature, '-pkeyopt', "context-string:$Namespace")
+        }
+
         $answer = Read-Host "Publish $Tag ($($release.url)) now? [y/N]"
         if ($answer -notmatch '^[yY]') {
             Write-Host 'Not published; the draft is unchanged.'
             return
         }
 
-        Invoke-Native gh @('release', 'upload', $Tag, "$sums.sig", '-R', $Repository)
+        $upload = @("$sums.sig")
+        if ($signMLDsa) {
+            $upload += $mlDsaSignature
+        }
+
+        Invoke-Native gh (@('release', 'upload', $Tag) + $upload + @('-R', $Repository))
         Invoke-Native gh @('release', 'edit', $Tag, '-R', $Repository, '--draft=false', '--latest')
         Write-Host "Published $Tag. Installed copies are offered it on their next update check."
     }
@@ -407,6 +620,17 @@ function Show-Status {
         Write-Host "SSH agent: $state"
     }
 
+    if (Test-Path $MLDsaKey) {
+        Write-Host "ML-DSA release key: $(Get-MLDsaFingerprint)  ($MLDsaKey)"
+    }
+    else {
+        Write-Host 'ML-DSA release key: none'
+    }
+
+    $openssl = Get-Command openssl -ErrorAction SilentlyContinue
+    $opensslState = if ($openssl) { & $openssl.Source version } else { 'not installed (needed for the ML-DSA release key)' }
+    Write-Host "OpenSSL: $opensslState"
+
     $gh = if (Get-Command gh -ErrorAction SilentlyContinue) { 'installed' } else { 'not installed (needed for SignRelease)' }
     Write-Host "GitHub CLI: $gh"
 }
@@ -415,6 +639,7 @@ switch ($Action) {
     'GitSigning' { Enable-GitSigning }
     'CloudKey' { New-CloudKey }
     'NewReleaseKey' { New-ReleaseKey }
+    'NewMLDsaReleaseKey' { New-MLDsaReleaseKey }
     'SignRelease' { Publish-Release }
     'Status' { Show-Status }
 }
