@@ -440,6 +440,55 @@ function New-MLDsaReleaseKey {
     Write-Host 'Next: back up BOTH files of the key and the passphrase, apart from this PC, like the Ed25519 release key.'
 }
 
+# Signs with the Ed25519 release key. The passphrase is read here, masked (a * per character), and handed to
+# ssh-keygen through SSH_ASKPASS, which asks a helper that prints it from this process's environment: it is never
+# on a command line or on disk. A wrong or empty passphrase asks again, up to three times.
+function Write-SshSignature([string]$File) {
+    $helper = Join-Path ([IO.Path]::GetTempPath()) ('miccontrol-askpass-' + [guid]::NewGuid().ToString('N') + '.cmd')
+    Set-Content -Path $helper -Encoding ASCII -Value '@powershell -NoProfile -NonInteractive -Command "[Console]::Out.WriteLine($env:MICCONTROL_SSH_PASSPHRASE)"'
+    $saved = @{}
+    foreach ($name in 'SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'DISPLAY') {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+
+    try {
+        [Environment]::SetEnvironmentVariable('SSH_ASKPASS', $helper, 'Process')
+        [Environment]::SetEnvironmentVariable('SSH_ASKPASS_REQUIRE', 'force', 'Process')
+        if (-not $saved['DISPLAY']) {
+            [Environment]::SetEnvironmentVariable('DISPLAY', 'miccontrol', 'Process')
+        }
+
+        for ($try = 1; $try -le 3; $try++) {
+            $passphrase = ''
+            while (-not $passphrase) {
+                $passphrase = Read-Passphrase 'Paste the passphrase saved as "MicControl release key" (right-click), then Enter'
+            }
+
+            [Environment]::SetEnvironmentVariable('MICCONTROL_SSH_PASSPHRASE', $passphrase, 'Process')
+            $passphrase = $null
+            Remove-Item "$File.sig" -ErrorAction SilentlyContinue
+            & $SshKeygen -Y sign -f $ReleaseKey -n $Namespace $File
+            $code = $LASTEXITCODE
+            [Environment]::SetEnvironmentVariable('MICCONTROL_SSH_PASSPHRASE', $null, 'Process')
+            if ($code -eq 0) {
+                return
+            }
+
+            Write-Host 'ssh-keygen couldn''t use the key with that passphrase. Check you pasted "MicControl release key" (not the ML-DSA one).'
+        }
+
+        throw 'The Ed25519 release key wasn''t unlocked after three tries; nothing was published. Run SignRelease again.'
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('MICCONTROL_SSH_PASSPHRASE', $null, 'Process')
+        foreach ($name in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+        }
+
+        Remove-Item $helper -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-Sha512Sums([string]$Path) {
     $entries = @{}
     foreach ($line in Get-Content $Path) {
@@ -551,8 +600,9 @@ function Publish-Release {
             $signMLDsa = $true
         }
 
-        Write-Host "Signing SHA512SUMS with $(Get-Fingerprint $ReleaseKey): paste the release key's passphrase from your password manager (right-click)..."
-        Invoke-Native $SshKeygen @('-Y', 'sign', '-f', $ReleaseKey, '-n', $Namespace, $sums)
+        Write-Host ''
+        Write-Host "Passphrase 1 of 2: the Ed25519 release key $(Get-Fingerprint $ReleaseKey)."
+        Write-SshSignature $sums
 
         # The same check the updater makes, by OpenSSH itself.
         if ((Test-Signature $signers "$sums.sig" $sums) -ne 0) {
@@ -564,7 +614,9 @@ function Publish-Release {
             # An empty answer (a stray Enter from the paste) asks again.
             $passphrase = ''
             while (-not $passphrase) {
-                $passphrase = Read-Passphrase "Signing SHA512SUMS with ML-DSA-87 $(Get-MLDsaFingerprint): paste the ML-DSA release key's passphrase (right-click), then Enter"
+                Write-Host ''
+                Write-Host "Passphrase 2 of 2: the ML-DSA-87 release key $(Get-MLDsaFingerprint)."
+                $passphrase = Read-Passphrase 'Paste the passphrase saved as "MicControl ML-DSA release key" (right-click), then Enter'
             }
 
             Set-Passphrase $passphrase
