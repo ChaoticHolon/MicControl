@@ -3,6 +3,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Threading;
 using MicControl.Platform;
 using MicControl.Services;
 using MicControl.Settings;
@@ -23,6 +24,9 @@ public partial class OverlayWindow : Window
     private bool isClosed;
     private IDisposable? keepOnTop;
 
+    // Puts the overlay's transparency back within half a minute if the OS dropped it (see RefreshTransparency).
+    private readonly DispatcherTimer transparencyTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+
     public OverlayWindow(MainViewModel viewModel, SettingsService settings, IWindowInterop interop, ILogger<OverlayWindow>? logger = null, AppShutdown? shutdown = null)
     {
         var appShutdown = shutdown ?? new AppShutdown();
@@ -33,6 +37,7 @@ public partial class OverlayWindow : Window
         DataContext = viewModel;
         InitializeComponent();
         ToolTip.SetServiceEnabled(Badge, false);
+        transparencyTimer.Tick += (_, _) => RefreshTransparency();
         // A closed window can't be shown again, so only an app exit may close it; anything else (e.g. another
         // program closing all our windows) is refused and logged.
         Closing += (_, e) =>
@@ -54,6 +59,7 @@ public partial class OverlayWindow : Window
             if (!isClosed)
             {
                 LogMonitors(changed: true);
+                RefreshTransparency();
                 Place("monitors changed");
             }
         };
@@ -62,6 +68,7 @@ public partial class OverlayWindow : Window
         Closed += (_, _) =>
         {
             isClosed = true;
+            transparencyTimer.Stop();
             keepOnTop?.Dispose();
             viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             viewModel.OverlayPlacementRequested -= OnPlacementRequested;
@@ -71,6 +78,8 @@ public partial class OverlayWindow : Window
             LogMonitors(changed: false);
             Place("opened");
             ApplyEditState();
+            RefreshTransparency();
+            transparencyTimer.Start();
             keepOnTop ??= interop.KeepOnTop(TryGetPlatformHandle()?.Handle ?? 0);
             LogKeepOnTop(this.logger, keepOnTop is not null);
         };
@@ -88,6 +97,7 @@ public partial class OverlayWindow : Window
         if (viewModel.IsOverlayVisible)
         {
             Show();
+            RefreshTransparency();
         }
         else
         {
@@ -99,10 +109,14 @@ public partial class OverlayWindow : Window
     {
         base.OnPropertyChanged(change);
         // Property changes also arrive from the base constructor, before our fields are set.
-        if (isConstructed && change.Property == ClientSizeProperty && settings.Current.Overlay.Bounds is null)
+        if (isConstructed && change.Property == ClientSizeProperty)
         {
-            // Keep corner-anchored overlays in their corner when the size or label changes.
-            Place("size changed");
+            RefreshTransparency();
+            if (settings.Current.Overlay.Bounds is null)
+            {
+                // Keep corner-anchored overlays in their corner when the size or label changes.
+                Place("size changed");
+            }
         }
     }
 
@@ -141,6 +155,20 @@ public partial class OverlayWindow : Window
         else
         {
             BeginMoveDrag(e);
+        }
+    }
+
+    /// <summary>
+    /// Software rendering's per-pixel transparency is an OS window setting, and a graphics driver reset can drop it,
+    /// turning the overlay into an opaque black box (2026-12-11 on the developer's PC, after several NVIDIA resets).
+    /// Re-applying it costs nothing, so it's done whenever the overlay opens, shows, resizes (every mute change) or
+    /// the monitors change, and every 30 s as a backstop.
+    /// </summary>
+    private void RefreshTransparency()
+    {
+        if (!isClosed)
+        {
+            interop.RefreshTransparency(TryGetPlatformHandle()?.Handle ?? 0);
         }
     }
 

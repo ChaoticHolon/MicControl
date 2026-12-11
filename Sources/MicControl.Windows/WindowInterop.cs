@@ -17,6 +17,25 @@ public sealed class WindowInterop : IWindowInterop
         SetWindowLongPtr(handle, GWL_EXSTYLE, style);
     }
 
+    public void RefreshTransparency(nint handle)
+    {
+        if (handle == 0)
+        {
+            return;
+        }
+
+        // What Avalonia does once when a software-rendered window asks for transparency: DWM "blur behind" with an
+        // empty region, which makes DWM honor the window's per-pixel alpha without blurring anything. A graphics
+        // driver reset restarts DWM, and the window loses it (an opaque black box). Setting it again is harmless.
+        var region = CreateRectRgn(0, 0, -1, -1);
+        var blur = new DWM_BLURBEHIND { dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable = 1, hRgnBlur = region };
+        _ = DwmEnableBlurBehindWindow(handle, in blur);
+        if (region != 0)
+        {
+            DeleteObject(region);
+        }
+    }
+
     public IDisposable? KeepOnTop(nint handle) => handle == 0 ? null : TopmostKeeper.TryStart(handle);
 
     public IDisposable? WatchLifecycle(nint handle, string window, Func<WindowLifecycleMessage, bool> handler) =>
