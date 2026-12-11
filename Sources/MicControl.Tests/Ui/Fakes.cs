@@ -287,6 +287,10 @@ internal sealed class FakeWindowInterop : IWindowInterop
     {
     }
 
+    public int TransparencyRefreshes { get; private set; }
+
+    public void RefreshTransparency(nint handle) => TransparencyRefreshes++;
+
     public IDisposable? KeepOnTop(nint handle) => null;
 
     public List<(string Window, Func<WindowLifecycleMessage, bool> Handler)> Watched { get; } = [];

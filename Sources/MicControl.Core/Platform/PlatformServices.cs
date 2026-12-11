@@ -186,6 +186,13 @@ public interface IWindowInterop
     void ConfigureOverlay(nint handle, bool clickThrough);
 
     /// <summary>
+    /// Re-applies the OS setting that lets a software-rendered window show through where it draws nothing. The OS can
+    /// drop it (on Windows, a graphics driver reset restarts the compositor), leaving an opaque box behind the overlay.
+    /// Safe to call at any time; does nothing where the OS doesn't need it.
+    /// </summary>
+    void RefreshTransparency(nint handle);
+
+    /// <summary>
     /// Puts the always-on-top overlay back on top whenever another window comes to the foreground: a newer topmost
     /// window (a browser or game going full screen, another app's "always on top", the taskbar) otherwise covers it
     /// for good. Dispose the result to stop. Returns <c>null</c> if the OS refused.

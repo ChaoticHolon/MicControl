@@ -104,6 +104,29 @@ public sealed class OverlayPlacementTests
         overlay.Close();
     }
 
+    [AvaloniaFact]
+    public void Overlay_ReappliesTransparency_OnOpenAndEveryResize()
+    {
+        // A graphics driver reset can drop software rendering's transparency (an opaque box behind the pill);
+        // every mute change resizes the overlay, so it comes back on the next one.
+        using var harness = new TestHarness();
+        var interop = new FakeWindowInterop();
+        var overlay = new OverlayWindow(harness.ViewModel, harness.Settings, interop);
+
+        overlay.Show();
+        Dispatcher.UIThread.RunJobs();
+        var afterOpen = interop.TransparencyRefreshes;
+        Assert.True(afterOpen > 0);
+
+        var size = overlay.ClientSize;
+        harness.ViewModel.OverlayShowLabel = !harness.ViewModel.OverlayShowLabel;
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotEqual(size, overlay.ClientSize);
+        Assert.True(interop.TransparencyRefreshes > afterOpen);
+
+        overlay.Close();
+    }
+
     private static OverlayScreen Screen(int x, int y, bool isPrimary = false) =>
         new(new PixelRect(x, y, 1920, 1080), new PixelRect(x, y, 1920, 1040), 1, isPrimary);
 }
