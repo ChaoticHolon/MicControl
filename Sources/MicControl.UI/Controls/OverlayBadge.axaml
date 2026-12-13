@@ -5,14 +5,15 @@
              x:Class="MicControl.Controls.OverlayBadge"
              x:DataType="vm:MainViewModel">
     <!-- Discord-style pill: translucent dark background, colored mic dot, optional label. Used by the overlay and its preview.
-         Everything fades with the opacity setting, like Discord's overlay. The icon and label keep a dark outline that fades
-         less (OverlayOutlineOpacity), drawn only outside the shapes, so they stay readable over any background. -->
+         The whole pill fades as one layer with the opacity setting, so nowhere covers more than the setting: overlapping parts
+         (the dot, its glyph, the outlines) don't stack up and hide what's underneath. Inside that layer the icon and label have a
+         solid dark outline, so they stay readable over any background. -->
     <LayoutTransformControl>
         <LayoutTransformControl.LayoutTransform>
             <ScaleTransform ScaleX="{Binding OverlayScale}" ScaleY="{Binding OverlayScale}" />
         </LayoutTransformControl.LayoutTransform>
-        <Panel>
-            <Border Classes="overlayPillBackground" Opacity="{Binding OverlayOpacity}" />
+        <Panel Opacity="{Binding OverlayOpacity}">
+            <Border Classes="overlayPillBackground" />
             <Border Classes="overlayPill" Background="Transparent"
                     Classes.compact="{Binding !OverlayShowLabel}"
                     Classes.speaking="{Binding IsSpeaking}"
@@ -20,24 +21,20 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Panel>
                         <Panel IsVisible="{Binding !HasCustomIcons}">
-                            <Ellipse Width="31" Height="31" Stroke="Black" StrokeThickness="1.5" Opacity="{Binding OverlayOutlineOpacity}" />
-                            <Border Classes="micDot" Classes.muted="{Binding IsMutedState}" Opacity="{Binding OverlayOpacity}" />
+                            <Ellipse Width="31" Height="31" Stroke="Black" StrokeThickness="1.5" />
+                            <Border Classes="micDot" Classes.muted="{Binding IsMutedState}" />
                             <c:OutlinedText FontFamily="{StaticResource IconFont}" FontSize="15" Foreground="White"
-                                            HorizontalAlignment="Center" VerticalAlignment="Center" Text="{Binding StatusGlyph}"
-                                            FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
+                                            HorizontalAlignment="Center" VerticalAlignment="Center" Text="{Binding StatusGlyph}" />
                         </Panel>
                         <Image Width="28" Height="28" Source="{Binding CurrentIcon}" IsVisible="{Binding HasCustomIcons}"
-                               Opacity="{Binding OverlayOpacity}" RenderOptions.BitmapInterpolationMode="HighQuality" />
+                               RenderOptions.BitmapInterpolationMode="HighQuality" />
                     </Panel>
                     <Panel VerticalAlignment="Center" IsVisible="{Binding OverlayShowLabel}">
-                        <c:OutlinedText Foreground="White" FontWeight="SemiBold" Text="{Binding StateLabel}" IsVisible="{Binding !ShowOutputIndicator}"
-                                        FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
+                        <c:OutlinedText Foreground="White" FontWeight="SemiBold" Text="{Binding StateLabel}" IsVisible="{Binding !ShowOutputIndicator}" />
                         <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding ShowOutputIndicator}">
                             <c:OutlinedText FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="White" VerticalAlignment="Center"
-                                            Text="{Binding OutputIndicatorGlyph}"
-                                            FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
-                            <c:OutlinedText Foreground="White" FontWeight="SemiBold" Text="{Binding OutputIndicatorText}"
-                                            FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
+                                            Text="{Binding OutputIndicatorGlyph}" />
+                            <c:OutlinedText Foreground="White" FontWeight="SemiBold" Text="{Binding OutputIndicatorText}" />
                         </StackPanel>
                     </Panel>
                 </StackPanel>

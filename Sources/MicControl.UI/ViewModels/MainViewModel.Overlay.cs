@@ -86,22 +86,8 @@ public sealed partial class MainViewModel
     public double OverlayOpacity
     {
         get => Settings.Overlay.Opacity;
-        set
-        {
-            if (SetAndSave(Settings.Overlay.Opacity, Math.Clamp(value, OverlaySettings.MinOpacity, OverlaySettings.MaxOpacity), v => Settings.Overlay.Opacity = v, isSlider: true))
-            {
-                OnPropertyChanged(nameof(OverlayOutlineOpacity));
-            }
-        }
+        set => SetAndSave(Settings.Overlay.Opacity, Math.Clamp(value, OverlaySettings.MinOpacity, OverlaySettings.MaxOpacity), v => Settings.Overlay.Opacity = v, isSlider: true);
     }
-
-    /// <summary>
-    /// Opacity of the dark outline around the overlay's icon and label. Their fill fades with the opacity setting, like
-    /// Discord's overlay; the outline fades less so the shapes stay readable over busy backgrounds (2026-12-12).
-    /// </summary>
-    public double OverlayOutlineOpacity => OutlineOpacity(OverlayOpacity);
-
-    public static double OutlineOpacity(double overlayOpacity) => Math.Min(1, overlayOpacity * 1.6);
 
     public double OverlayScale
     {

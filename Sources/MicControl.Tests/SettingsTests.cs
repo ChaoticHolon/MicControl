@@ -38,7 +38,7 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal(MicrophoneState.Mute, settings.Microphone.InitialState);
         Assert.False(settings.Microphone.Hotkey.Suppress);
         Assert.False(settings.SetupCompleted);
-        Assert.Equal(0.85, settings.Overlay.Opacity);
+        Assert.Equal(0.6, settings.Overlay.Opacity);
     }
 
     [Fact]

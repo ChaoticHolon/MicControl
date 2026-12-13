@@ -237,8 +237,11 @@ public sealed class OverlaySettings
     /// <summary>Visibility to restore when the overlay is switched back on from a quick toggle.</summary>
     public OverlayVisibilityMode LastVisibleMode { get; set; } = OverlayVisibilityMode.Always;
 
-    /// <summary>Opacity of the whole overlay; the background is translucent on top of this.</summary>
-    public double Opacity { get; set; } = 0.85;
+    /// <summary>
+    /// Opacity of the whole overlay, faded as one layer; the background is translucent on top of this. 60% by default: what's
+    /// underneath stays visible through the pill and the outlined label still reads clearly (developer, 2026-12-12).
+    /// </summary>
+    public double Opacity { get; set; } = 0.6;
 
     /// <summary>Size multiplier (1 = default).</summary>
     public double Scale { get; set; } = 1;
