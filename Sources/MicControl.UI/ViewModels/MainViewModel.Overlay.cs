@@ -90,18 +90,18 @@ public sealed partial class MainViewModel
         {
             if (SetAndSave(Settings.Overlay.Opacity, Math.Clamp(value, OverlaySettings.MinOpacity, OverlaySettings.MaxOpacity), v => Settings.Overlay.Opacity = v, isSlider: true))
             {
-                OnPropertyChanged(nameof(OverlayContentOpacity));
+                OnPropertyChanged(nameof(OverlayOutlineOpacity));
             }
         }
     }
 
     /// <summary>
-    /// Opacity of the overlay's icon and label: translucent like the pill, but halfway between the setting and solid so
-    /// they stay readable over busy backgrounds (2026-12-12: at the developer's 52% the label was unreadable).
+    /// Opacity of the dark outline around the overlay's icon and label. Their fill fades with the opacity setting, like
+    /// Discord's overlay; the outline fades less so the shapes stay readable over busy backgrounds (2026-12-12).
     /// </summary>
-    public double OverlayContentOpacity => ContentOpacity(OverlayOpacity);
+    public double OverlayOutlineOpacity => OutlineOpacity(OverlayOpacity);
 
-    public static double ContentOpacity(double overlayOpacity) => 0.5 + (overlayOpacity / 2);
+    public static double OutlineOpacity(double overlayOpacity) => Math.Min(1, overlayOpacity * 1.6);
 
     public double OverlayScale
     {

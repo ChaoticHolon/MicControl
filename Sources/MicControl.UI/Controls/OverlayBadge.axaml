@@ -1,11 +1,12 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:MicControl.ViewModels"
+             xmlns:c="using:MicControl.Controls"
              x:Class="MicControl.Controls.OverlayBadge"
              x:DataType="vm:MainViewModel">
     <!-- Discord-style pill: translucent dark background, colored mic dot, optional label. Used by the overlay and its preview.
-         The opacity setting fades the pill, like Discord's overlay; the icon and label fade less (OverlayContentOpacity) and
-         carry a dark outline, so they stay readable over any background. -->
+         Everything fades with the opacity setting, like Discord's overlay. The icon and label keep a dark outline that fades
+         less (OverlayOutlineOpacity), drawn only outside the shapes, so they stay readable over any background. -->
     <LayoutTransformControl>
         <LayoutTransformControl.LayoutTransform>
             <ScaleTransform ScaleX="{Binding OverlayScale}" ScaleY="{Binding OverlayScale}" />
@@ -16,31 +17,30 @@
                     Classes.compact="{Binding !OverlayShowLabel}"
                     Classes.speaking="{Binding IsSpeaking}"
                     Classes.editing="{Binding IsOverlayEditing}">
-                <!-- Two stacked shadows (this one and the content's own) read as a dark outline, like Discord's overlay text. -->
-                <Panel Opacity="{Binding OverlayContentOpacity}">
-                    <Panel.Effect>
-                        <DropShadowEffect OffsetX="0" OffsetY="1" BlurRadius="5" Color="Black" Opacity="1" />
-                    </Panel.Effect>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <StackPanel.Effect>
-                            <DropShadowEffect OffsetX="0" OffsetY="0" BlurRadius="2" Color="Black" Opacity="1" />
-                        </StackPanel.Effect>
-                        <Panel>
-                            <Border Classes="micDot" Classes.muted="{Binding IsMutedState}" IsVisible="{Binding !HasCustomIcons}">
-                                <TextBlock Classes="glyph" FontSize="15" Foreground="White" HorizontalAlignment="Center" Text="{Binding StatusGlyph}" />
-                            </Border>
-                            <Image Width="28" Height="28" Source="{Binding CurrentIcon}" IsVisible="{Binding HasCustomIcons}"
-                                   RenderOptions.BitmapInterpolationMode="HighQuality" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Panel>
+                        <Panel IsVisible="{Binding !HasCustomIcons}">
+                            <Ellipse Width="31" Height="31" Stroke="Black" StrokeThickness="1.5" Opacity="{Binding OverlayOutlineOpacity}" />
+                            <Border Classes="micDot" Classes.muted="{Binding IsMutedState}" Opacity="{Binding OverlayOpacity}" />
+                            <c:OutlinedText FontFamily="{StaticResource IconFont}" FontSize="15" Foreground="White"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center" Text="{Binding StatusGlyph}"
+                                            FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
                         </Panel>
-                        <Panel VerticalAlignment="Center" IsVisible="{Binding OverlayShowLabel}">
-                            <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding StateLabel}" IsVisible="{Binding !ShowOutputIndicator}" />
-                            <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding ShowOutputIndicator}">
-                                <TextBlock Classes="glyph" FontSize="14" Foreground="White" Text="{Binding OutputIndicatorGlyph}" />
-                                <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding OutputIndicatorText}" />
-                            </StackPanel>
-                        </Panel>
-                    </StackPanel>
-                </Panel>
+                        <Image Width="28" Height="28" Source="{Binding CurrentIcon}" IsVisible="{Binding HasCustomIcons}"
+                               Opacity="{Binding OverlayOpacity}" RenderOptions.BitmapInterpolationMode="HighQuality" />
+                    </Panel>
+                    <Panel VerticalAlignment="Center" IsVisible="{Binding OverlayShowLabel}">
+                        <c:OutlinedText Foreground="White" FontWeight="SemiBold" Text="{Binding StateLabel}" IsVisible="{Binding !ShowOutputIndicator}"
+                                        FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding ShowOutputIndicator}">
+                            <c:OutlinedText FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="White" VerticalAlignment="Center"
+                                            Text="{Binding OutputIndicatorGlyph}"
+                                            FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
+                            <c:OutlinedText Foreground="White" FontWeight="SemiBold" Text="{Binding OutputIndicatorText}"
+                                            FillOpacity="{Binding OverlayOpacity}" OutlineOpacity="{Binding OverlayOutlineOpacity}" />
+                        </StackPanel>
+                    </Panel>
+                </StackPanel>
             </Border>
         </Panel>
     </LayoutTransformControl>
