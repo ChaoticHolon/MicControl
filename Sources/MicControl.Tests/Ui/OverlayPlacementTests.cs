@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MicControl.Settings;
@@ -130,9 +131,10 @@ public sealed class OverlayPlacementTests
     }
 
     [AvaloniaFact]
-    public void Overlay_OpacityFadesOnlyThePillBackground()
+    public void Overlay_FadesThePill_WithAShadowBehindTheLabel()
     {
-        // At low opacity a faded label was unreadable over busy backgrounds (2026-12-12): the icon and label stay solid.
+        // Like Discord: the pill fades with the opacity setting; the icon and label fade less and carry a dark outline, so they
+        // stay readable over busy backgrounds (2026-12-12: a faded label with no outline was unreadable).
         using var harness = new TestHarness(s => s.Overlay.Opacity = 0.4);
         var overlay = new OverlayWindow(harness.ViewModel, harness.Settings, new FakeWindowInterop());
 
@@ -142,9 +144,19 @@ public sealed class OverlayPlacementTests
         Assert.Equal(1, overlay.Opacity);
         var background = Assert.Single(overlay.GetVisualDescendants().OfType<Border>(), b => b.Classes.Contains("overlayPillBackground"));
         Assert.Equal(0.4, background.Opacity, 3);
-        Assert.All(overlay.GetVisualDescendants().OfType<TextBlock>(), t => Assert.Equal(1, t.Opacity));
+        var label = overlay.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == harness.ViewModel.StateLabel);
+        var content = label.GetVisualAncestors().OfType<Visual>().First(v => v.Opacity < 1);
+        Assert.Equal(0.7, content.Opacity, 3);
+        Assert.Contains(label.GetVisualAncestors().OfType<Visual>(), v => v.Effect is DropShadowEffect);
         overlay.Close();
     }
+
+    [Theory]
+    [InlineData(0.2, 0.6)]
+    [InlineData(0.52, 0.76)]
+    [InlineData(1, 1)]
+    public void ContentOpacity_IsHalfwayToSolid(double setting, double expected) =>
+        Assert.Equal(expected, MicControl.ViewModels.MainViewModel.ContentOpacity(setting), 3);
 
     private static OverlayScreen Screen(int x, int y, bool isPrimary = false) =>
         new(new PixelRect(x, y, 1920, 1080), new PixelRect(x, y, 1920, 1040), 1, isPrimary);

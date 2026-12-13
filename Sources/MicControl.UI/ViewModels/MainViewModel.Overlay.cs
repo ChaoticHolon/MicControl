@@ -86,8 +86,22 @@ public sealed partial class MainViewModel
     public double OverlayOpacity
     {
         get => Settings.Overlay.Opacity;
-        set => SetAndSave(Settings.Overlay.Opacity, Math.Clamp(value, OverlaySettings.MinOpacity, OverlaySettings.MaxOpacity), v => Settings.Overlay.Opacity = v, isSlider: true);
+        set
+        {
+            if (SetAndSave(Settings.Overlay.Opacity, Math.Clamp(value, OverlaySettings.MinOpacity, OverlaySettings.MaxOpacity), v => Settings.Overlay.Opacity = v, isSlider: true))
+            {
+                OnPropertyChanged(nameof(OverlayContentOpacity));
+            }
+        }
     }
+
+    /// <summary>
+    /// Opacity of the overlay's icon and label: translucent like the pill, but halfway between the setting and solid so
+    /// they stay readable over busy backgrounds (2026-12-12: at the developer's 52% the label was unreadable).
+    /// </summary>
+    public double OverlayContentOpacity => ContentOpacity(OverlayOpacity);
+
+    public static double ContentOpacity(double overlayOpacity) => 0.5 + (overlayOpacity / 2);
 
     public double OverlayScale
     {
