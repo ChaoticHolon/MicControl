@@ -131,10 +131,10 @@ public sealed class OverlayPlacementTests
     }
 
     [AvaloniaFact]
-    public void Overlay_FadesEverything_ButKeepsAStrongerOutlineOnTheLabel()
+    public void Overlay_FadesAsOneLayer_WithOutlinedText()
     {
-        // Like Discord: the pill, icon and label fill fade with the opacity setting; a dark outline around the letters fades
-        // less, so they stay readable over busy backgrounds (2026-12-12: the faded label was unreadable).
+        // The whole pill fades as one layer, so overlapping parts never hide more of what's underneath than the setting;
+        // the label's dark outline keeps it readable (2026-12-12, developer: what's underneath and the label must both show).
         using var harness = new TestHarness(s => s.Overlay.Opacity = 0.4);
         var overlay = new OverlayWindow(harness.ViewModel, harness.Settings, new FakeWindowInterop());
 
@@ -143,21 +143,14 @@ public sealed class OverlayPlacementTests
 
         Assert.Equal(1, overlay.Opacity);
         var background = Assert.Single(overlay.GetVisualDescendants().OfType<Border>(), b => b.Classes.Contains("overlayPillBackground"));
-        Assert.Equal(0.4, background.Opacity, 3);
+        var layer = Assert.IsType<Panel>(background.GetVisualParent());
+        Assert.Equal(0.4, layer.Opacity, 3);
         var label = overlay.GetVisualDescendants().OfType<OutlinedText>().First(t => t.Text == harness.ViewModel.StateLabel);
-        Assert.Equal(0.4, label.FillOpacity, 3);
-        Assert.Equal(0.64, label.OutlineOpacity, 3);
-        Assert.All(label.GetVisualAncestors().OfType<Visual>(), v => Assert.Equal(1, v.Opacity));
-        Assert.True(label.DesiredSize.Width > 0);
+        Assert.Contains(layer, label.GetVisualAncestors());
+        Assert.All(layer.GetVisualDescendants().OfType<Visual>(), v => Assert.Equal(1, v.Opacity));
+        Assert.True(label.OutlineWidth > 0 && label.DesiredSize.Width > 0);
         overlay.Close();
     }
-
-    [Theory]
-    [InlineData(0.2, 0.32)]
-    [InlineData(0.52, 0.832)]
-    [InlineData(1, 1)]
-    public void OutlineOpacity_FadesLessThanTheFill(double setting, double expected) =>
-        Assert.Equal(expected, MicControl.ViewModels.MainViewModel.OutlineOpacity(setting), 3);
     private static OverlayScreen Screen(int x, int y, bool isPrimary = false) =>
         new(new PixelRect(x, y, 1920, 1080), new PixelRect(x, y, 1920, 1040), 1, isPrimary);
 }
