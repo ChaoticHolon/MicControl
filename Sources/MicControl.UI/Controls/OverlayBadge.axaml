@@ -4,7 +4,8 @@
              x:Class="MicControl.Controls.OverlayBadge"
              x:DataType="vm:MainViewModel">
     <!-- Discord-style pill: translucent dark background, colored mic dot, optional label. Used by the overlay and its preview.
-         The opacity setting fades only the background layer: the icon and label stay solid so they're readable. -->
+         The opacity setting fades the pill, like Discord's overlay; the icon and label fade less (OverlayContentOpacity) and
+         carry a dark outline, so they stay readable over any background. -->
     <LayoutTransformControl>
         <LayoutTransformControl.LayoutTransform>
             <ScaleTransform ScaleX="{Binding OverlayScale}" ScaleY="{Binding OverlayScale}" />
@@ -15,22 +16,31 @@
                     Classes.compact="{Binding !OverlayShowLabel}"
                     Classes.speaking="{Binding IsSpeaking}"
                     Classes.editing="{Binding IsOverlayEditing}">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Panel>
-                        <Border Classes="micDot" Classes.muted="{Binding IsMutedState}" IsVisible="{Binding !HasCustomIcons}">
-                            <TextBlock Classes="glyph" FontSize="15" Foreground="White" HorizontalAlignment="Center" Text="{Binding StatusGlyph}" />
-                        </Border>
-                        <Image Width="28" Height="28" Source="{Binding CurrentIcon}" IsVisible="{Binding HasCustomIcons}"
-                               RenderOptions.BitmapInterpolationMode="HighQuality" />
-                    </Panel>
-                    <Panel VerticalAlignment="Center" IsVisible="{Binding OverlayShowLabel}">
-                        <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding StateLabel}" IsVisible="{Binding !ShowOutputIndicator}" />
-                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding ShowOutputIndicator}">
-                            <TextBlock Classes="glyph" FontSize="14" Foreground="White" Text="{Binding OutputIndicatorGlyph}" />
-                            <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding OutputIndicatorText}" />
-                        </StackPanel>
-                    </Panel>
-                </StackPanel>
+                <!-- Two stacked shadows (this one and the content's own) read as a dark outline, like Discord's overlay text. -->
+                <Panel Opacity="{Binding OverlayContentOpacity}">
+                    <Panel.Effect>
+                        <DropShadowEffect OffsetX="0" OffsetY="1" BlurRadius="5" Color="Black" Opacity="1" />
+                    </Panel.Effect>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <StackPanel.Effect>
+                            <DropShadowEffect OffsetX="0" OffsetY="0" BlurRadius="2" Color="Black" Opacity="1" />
+                        </StackPanel.Effect>
+                        <Panel>
+                            <Border Classes="micDot" Classes.muted="{Binding IsMutedState}" IsVisible="{Binding !HasCustomIcons}">
+                                <TextBlock Classes="glyph" FontSize="15" Foreground="White" HorizontalAlignment="Center" Text="{Binding StatusGlyph}" />
+                            </Border>
+                            <Image Width="28" Height="28" Source="{Binding CurrentIcon}" IsVisible="{Binding HasCustomIcons}"
+                                   RenderOptions.BitmapInterpolationMode="HighQuality" />
+                        </Panel>
+                        <Panel VerticalAlignment="Center" IsVisible="{Binding OverlayShowLabel}">
+                            <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding StateLabel}" IsVisible="{Binding !ShowOutputIndicator}" />
+                            <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding ShowOutputIndicator}">
+                                <TextBlock Classes="glyph" FontSize="14" Foreground="White" Text="{Binding OutputIndicatorGlyph}" />
+                                <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding OutputIndicatorText}" />
+                            </StackPanel>
+                        </Panel>
+                    </StackPanel>
+                </Panel>
             </Border>
         </Panel>
     </LayoutTransformControl>
