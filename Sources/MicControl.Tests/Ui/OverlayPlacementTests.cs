@@ -1,6 +1,8 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MicControl.Settings;
 using MicControl.Views;
 
@@ -124,6 +126,23 @@ public sealed class OverlayPlacementTests
         Assert.NotEqual(size, overlay.ClientSize);
         Assert.True(interop.TransparencyRefreshes > afterOpen);
 
+        overlay.Close();
+    }
+
+    [AvaloniaFact]
+    public void Overlay_OpacityFadesOnlyThePillBackground()
+    {
+        // At low opacity a faded label was unreadable over busy backgrounds (2026-12-12): the icon and label stay solid.
+        using var harness = new TestHarness(s => s.Overlay.Opacity = 0.4);
+        var overlay = new OverlayWindow(harness.ViewModel, harness.Settings, new FakeWindowInterop());
+
+        overlay.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(1, overlay.Opacity);
+        var background = Assert.Single(overlay.GetVisualDescendants().OfType<Border>(), b => b.Classes.Contains("overlayPillBackground"));
+        Assert.Equal(0.4, background.Opacity, 3);
+        Assert.All(overlay.GetVisualDescendants().OfType<TextBlock>(), t => Assert.Equal(1, t.Opacity));
         overlay.Close();
     }
 

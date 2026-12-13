@@ -200,6 +200,10 @@
     <Style Selector="Border.micDot.muted">
         <Setter Property="Background" Value="{StaticResource MutedBrush}" />
     </Style>
+    <Style Selector="Border.overlayPillBackground">
+        <Setter Property="Background" Value="{StaticResource OverlayBackgroundBrush}" />
+        <Setter Property="CornerRadius" Value="20" />
+    </Style>
     <Style Selector="Border.overlayPill">
         <Setter Property="Background" Value="{StaticResource OverlayBackgroundBrush}" />
         <Setter Property="CornerRadius" Value="20" />

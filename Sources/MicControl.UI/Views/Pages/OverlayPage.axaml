@@ -20,7 +20,7 @@
             </Border.Background>
             <Grid>
                 <TextBlock Margin="12,8" Foreground="#CCFFFFFF" FontSize="12" Text="Preview" />
-                <c:OverlayBadge HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="{Binding OverlayOpacity}" />
+                <c:OverlayBadge HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Grid>
         </Border>
 

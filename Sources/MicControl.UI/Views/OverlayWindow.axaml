@@ -8,7 +8,9 @@
         WindowDecorations="None" Background="Transparent" TransparencyLevelHint="Transparent"
         Topmost="True" ShowInTaskbar="False" ShowActivated="False" CanResize="False"
         SizeToContent="WidthAndHeight"
-        Opacity="{Binding OverlayOpacity}">
+        TextOptions.TextRenderingMode="Antialias">
+    <!-- Opacity fades only the pill's background (OverlayBadge), so the icon and label stay readable on any background.
+         Grayscale text: ClearType's colored fringes look wrong over whatever shows through the overlay. -->
     <c:OverlayBadge x:Name="Badge" Margin="4" Cursor="SizeAll"
                     ToolTip.Tip="Drag to move. Double-click to finish editing." />
 </Window>
