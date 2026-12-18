@@ -98,8 +98,8 @@
         </c:SettingRow>
 
         <TextBlock Classes="section" Text="App" />
-        <c:SettingRow Glyph="&#xE7E8;" Header="Start with Windows" Description="Opens MicControl in the tray when you sign in">
-            <ToggleSwitch IsChecked="{Binding RunAtStartup}" AutomationProperties.Name="Start with Windows" />
+        <c:SettingRow Glyph="&#xE7E8;" Header="Start with Windows" Description="{Binding RunAtStartupDescription}">
+            <ToggleSwitch IsChecked="{Binding RunAtStartup}" IsEnabled="{Binding CanChangeRunAtStartup}" AutomationProperties.Name="Start with Windows" />
         </c:SettingRow>
         <c:SettingRow Glyph="&#xE73F;" Header="Close to the tray" Description="{Binding CloseToTrayDescription}">
             <ToggleSwitch IsChecked="{Binding IsTrayMode}" AutomationProperties.Name="Close to the tray" />

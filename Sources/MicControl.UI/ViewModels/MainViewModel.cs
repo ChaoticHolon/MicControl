@@ -495,8 +495,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             OnPropertyChanged();
+            OnPropertyChanged(nameof(CanChangeRunAtStartup));
         }
     }
+
+    /// <summary>
+    /// Only an installed copy can turn on Start with Windows, so the entry never starts a build folder. A development
+    /// or portable build can still turn off an entry it finds.
+    /// </summary>
+    public bool CanChangeRunAtStartup => updates.IsInstalled || RunAtStartup;
+
+    public string RunAtStartupDescription => updates.IsInstalled
+        ? "Opens MicControl in the tray when you sign in"
+        : "Only an installed copy of MicControl can start with Windows";
 
     public AppMode AppMode
     {

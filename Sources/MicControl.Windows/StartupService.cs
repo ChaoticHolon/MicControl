@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Principal;
 using System.Xml;
 using System.Xml.Linq;
+using MicControl.Installation;
 using MicControl.Platform;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -11,8 +12,11 @@ namespace MicControl.Windows;
 /// <summary>
 /// Registers MicControl to start at sign-in. Elevated processes are blocked from the Run key at logon,
 /// so when running elevated a scheduled task with highest privileges is used instead.
+/// Only an installed copy registers itself: a development or portable build never does, so the entry always starts
+/// the copy in Program Files (or the user's Programs folder), and an installed copy takes over an entry that starts a
+/// development build or a deleted program (<see cref="RepairEntries"/>).
 /// </summary>
-public sealed partial class StartupService(ILogger<StartupService> logger) : IStartupRegistration
+public sealed partial class StartupService(ILogger<StartupService> logger, IInstaller installer) : IStartupRegistration
 {
     public const string AutostartArgument = "--autostart";
     private const string Name = "MicControl";
@@ -23,6 +27,9 @@ public sealed partial class StartupService(ILogger<StartupService> logger) : ISt
     public static bool IsElevated { get; } = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
     private static string Command => $"\"{Environment.ProcessPath}\" {AutostartArgument}";
+
+    /// <summary>This copy's executable when it is installed; null for a development or portable build.</summary>
+    private string? InstalledExecutable => installer.Current is not null ? Environment.ProcessPath : null;
 
     /// <summary>
     /// Each user's own task, in a "MicControl" folder, so users of a shared all-users install don't replace each
@@ -52,6 +59,14 @@ public sealed partial class StartupService(ILogger<StartupService> logger) : ISt
     {
         if (enabled)
         {
+            // A task or Run key value pointing into a build folder outlives the build and keeps starting it after
+            // MicControl is installed, so development and portable builds never register themselves.
+            if (InstalledExecutable is null)
+            {
+                LogAutostartRefusedNotInstalled(Environment.ProcessPath ?? "unknown");
+                throw new InvalidOperationException("Only an installed copy of MicControl can start with Windows. Run the setup to install it.");
+            }
+
             if (IsElevated)
             {
                 var exitCode = CreateTask();
@@ -144,8 +159,7 @@ public sealed partial class StartupService(ILogger<StartupService> logger) : ISt
             }
         }
 
-        static bool Starts(string? command, string exe) =>
-            string.Equals(AutostartCommand.GetExecutable(command), exe, StringComparison.OrdinalIgnoreCase);
+        static bool Starts(string? command, string exe) => AutostartCommand.Starts(command, exe);
     }
 
     /// <summary>
@@ -154,6 +168,11 @@ public sealed partial class StartupService(ILogger<StartupService> logger) : ISt
     /// </summary>
     public void MigrateLegacyEntries()
     {
+        if (InstalledExecutable is null)
+        {
+            return;
+        }
+
         var runKey = GetRunKey(LegacyName);
         var taskCommand = GetScheduledTaskCommand(LegacyName);
         var staleRunKey = AutostartCommand.IsStale(runKey, File.Exists);
@@ -184,25 +203,60 @@ public sealed partial class StartupService(ILogger<StartupService> logger) : ISt
     }
 
     /// <summary>
-    /// Replaces this user's task when an older MicControl made it with the scheduler's defaults (which end the app
-    /// 72 hours after sign-in). Only a task that starts this copy is touched, and only when elevated, as creating it is.
+    /// Run by an installed copy at every start. Takes over this user's entry when it starts something that isn't an
+    /// installed copy (a development build, a portable copy, a deleted program), and replaces a task of this copy that
+    /// an older MicControl made with the scheduler's defaults (which end the app 72 hours after sign-in). The task
+    /// needs elevation, as creating it does; without it only the Run key is checked.
     /// </summary>
     public void RepairEntries()
     {
-        if (!IsElevated)
+        if (InstalledExecutable is not { } self)
         {
             return;
         }
 
+        var installed = new[] { InstallScope.AllUsers, InstallScope.CurrentUser }
+            .Select(installer.Find)
+            .OfType<InstalledCopy>()
+            .Select(copy => Path.Combine(copy.Directory, InstallLayout.ExecutableName))
+            .ToArray();
+
+        if (!IsElevated)
+        {
+            var runKey = GetRunKey(Name);
+            if (AutostartCommand.ShouldTakeOver(runKey, self, installed))
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
+                key.SetValue(Name, Command);
+                LogAutostartTakenOver("Run key", runKey!, Command);
+                isEnabled = null;
+            }
+
+            return;
+        }
+
         var (exitCode, xml) = SchtasksWithOutput($"/Query /TN \"{TaskName}\" /XML");
-        if (exitCode != 0 || !AutostartTask.NeedsRepair(xml))
+        if (exitCode != 0)
         {
             return;
         }
 
         // The task's Command is quoted when the path has spaces or was written by schtasks /TR.
         var program = GetTaskCommand(xml);
-        if (!string.Equals(AutostartCommand.GetExecutable(program), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+        if (AutostartCommand.ShouldTakeOver(program, self, installed))
+        {
+            var replaced = CreateTask();
+            LogAutostartTakenOver(TaskName, program!, $"{Command} (result {replaced})");
+            isEnabled = null;
+            return;
+        }
+
+        if (!AutostartTask.NeedsRepair(xml))
+        {
+            return;
+        }
+
+        if (!AutostartCommand.Starts(program, self))
         {
             LogAutostartTaskNotRepaired(TaskName, program ?? "none");
             return;
@@ -299,6 +353,12 @@ public sealed partial class StartupService(ILogger<StartupService> logger) : ISt
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Autostart: scheduled task {Task} has a time limit or battery rules but starts {Program}, not this copy, so it was left alone")]
     private partial void LogAutostartTaskNotRepaired(string task, string program);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Autostart: {Entry} started {Old}, which isn't an installed copy; it now starts {New}")]
+    private partial void LogAutostartTakenOver(string entry, string old, string @new);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Autostart: not registered, because {Program} isn't an installed copy")]
+    private partial void LogAutostartRefusedNotInstalled(string program);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Autostart: Run key set to {Command}")]
     private partial void LogAutostartRunKeySet(string command);

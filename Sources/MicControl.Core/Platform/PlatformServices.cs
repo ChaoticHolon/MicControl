@@ -102,6 +102,7 @@ public interface IStartupRegistration
 {
     bool IsEnabled { get; }
 
+    /// <summary>Turning it on works only in an installed copy; elsewhere it throws <see cref="InvalidOperationException"/>.</summary>
     void SetEnabled(bool enabled);
 
     /// <summary>
@@ -111,8 +112,9 @@ public interface IStartupRegistration
     void MigrateLegacyEntries();
 
     /// <summary>
-    /// Fixes this copy's own autostart entry when an older version registered it in a way that stops working
-    /// (a scheduled task that Windows ends 72 hours after sign-in). Called at every start.
+    /// Fixes this user's autostart entry at every start of an installed copy: it takes over an entry that starts a
+    /// development build, portable copy or deleted program, and replaces one an older version registered in a way that
+    /// stops working (a scheduled task that Windows ends 72 hours after sign-in). Development builds change nothing.
     /// </summary>
     void RepairEntries();
 }

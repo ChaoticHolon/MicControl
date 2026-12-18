@@ -43,4 +43,23 @@ public static class AutostartCommand
         var exe = GetExecutable(command);
         return exe is not null && !fileExists(Environment.ExpandEnvironmentVariables(exe));
     }
+
+    /// <summary>True when the entry starts <paramref name="executable"/> (paths compared case-insensitively, as on Windows).</summary>
+    public static bool Starts(string? command, string executable) =>
+        string.Equals(GetExecutable(command), executable, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether an installed copy should take over this user's own MicControl entry: it starts something other than
+    /// this copy and other than any installed copy, such as a development build, a portable copy or a deleted program.
+    /// An entry that starts another installed copy (both scopes installed) is left to that copy; an unreadable or
+    /// missing command is left alone.
+    /// </summary>
+    public static bool ShouldTakeOver(string? command, string thisExecutable, IEnumerable<string> installedExecutables)
+    {
+        ArgumentNullException.ThrowIfNull(installedExecutables);
+        var exe = GetExecutable(command);
+        return exe is not null
+            && !string.Equals(exe, thisExecutable, StringComparison.OrdinalIgnoreCase)
+            && !installedExecutables.Any(installed => string.Equals(exe, installed, StringComparison.OrdinalIgnoreCase));
+    }
 }
