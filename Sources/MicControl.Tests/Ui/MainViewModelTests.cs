@@ -22,6 +22,20 @@ public sealed class MainViewModelTests
         Assert.Equal(expected, harness.ViewModel.RunAtStartup);
     }
 
+    [AvaloniaTheory]
+    [InlineData(true, false, true)] // installed: can turn it on
+    [InlineData(false, false, false)] // development or portable build: can't turn it on
+    [InlineData(false, true, true)] // ...but can turn off an entry it finds
+    public void StartWithWindows_CanBeTurnedOn_OnlyInAnInstalledCopy(bool installed, bool enabled, bool expected)
+    {
+        using var harness = new TestHarness();
+        harness.Updates.IsInstalled = installed;
+        harness.Startup.SetEnabled(enabled);
+
+        Assert.Equal(expected, harness.ViewModel.CanChangeRunAtStartup);
+        Assert.Equal(installed, !harness.ViewModel.RunAtStartupDescription.StartsWith("Only an installed copy", StringComparison.Ordinal));
+    }
+
     [AvaloniaFact]
     public void FirstRun_DefaultsToTrayMode_AndShowsSetup()
     {
